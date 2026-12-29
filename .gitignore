@@ -1,0 +1,50 @@
+# Build products and temporary files
+/artifacts/
+/bin/
+/obj/
+**/bin/
+**/obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.exe
+!/MIDAS API 请求查看器.exe
+*.dll
+*.pdb
+*.bak
+*.tmp
+*.temp
+*.dmp
+*.zip
+~$*
+# Local configuration, logs and exports
+.env
+.env.*
+*.local
+*.config
+*.key
+*.pem
+*.pfx
+*.log
+*.jsonl
+*.txt
+*.csv
+*.json
+logs/
+exports/
+temp/
+tmp/
+# Drawings and model data
+*.dwg
+*.dxf
+*.dwt
+*.dwl*
+*.mgb
+*.mgbx
+*.mgt
+*.mxt
+*.mcb
+*.mct
+*.xlsx
+*.xls
