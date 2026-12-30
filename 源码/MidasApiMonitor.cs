@@ -131,7 +131,8 @@ internal sealed partial class MonitorWindow : Form
     private readonly Button filterAll = FilterButton("全部");
     private readonly Button filterErrors = FilterButton("仅错误");
     private readonly Button filterWrites = FilterButton("仅写入");
-    private int activeFilter; // 0 all, 1 errors, 2 writes, 3 changes, 4 views, 5 API, 6 external
+    private readonly Button filterActions = FilterButton("操作");
+    private int activeFilter; // 0 all, 1 errors, 2 writes, 3 changes, 4 views, 5 API, 6 external, 7 analysis, 8 design, 9 actions
 
     private readonly DataGridView calls = new DataGridView();
     private readonly Label details = new Label();
@@ -176,7 +177,7 @@ internal sealed partial class MonitorWindow : Form
 
     public MonitorWindow()
     {
-        Text = "MIDAS API 请求查看器  ·  V2.0.1";
+        Text = "MIDAS API 请求查看器  ·  V2.0.2";
         watch = new ModelWatch(ReadForWatch, GenWindow.Observe, DispatchUpdate);
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(1370, 810);
@@ -322,32 +323,45 @@ internal sealed partial class MonitorWindow : Form
         };
         var divider = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Line };
 
+        var filters = new[] { filterAll, filterApi, filterExternal, filterView, filterActions,
+            filterAnalysis, filterDesign, filterWrites, filterChanges, filterErrors };
         var buttons = new TableLayoutPanel
         {
-            Dock = DockStyle.Bottom, Height = 29, RowCount = 1, ColumnCount = 9, Margin = new Padding(0)
+            Dock = DockStyle.Bottom, Height = 29, RowCount = 1, ColumnCount = filters.Length, Margin = new Padding(0)
         };
         filterAll.Click += (sender, args) => SetFilter(0);
         filterErrors.Click += (sender, args) => SetFilter(1);
         filterWrites.Click += (sender, args) => SetFilter(2);
         filterChanges.Click += (sender, args) => SetFilter(3);
         filterView.Click += (sender, args) => SetFilter(4);
+        filterActions.Click += (sender, args) => SetFilter(9);
         filterApi.Click += (sender, args) => SetFilter(5);
         filterAnalysis.Click += (sender, args) => SetFilter(7);
         filterDesign.Click += (sender, args) => SetFilter(8);
         filterExternal.Click += (sender, args) => SetFilter(6);
-        foreach (var btn in new[] { filterAll, filterApi, filterExternal, filterView, filterAnalysis, filterDesign, filterWrites, filterChanges, filterErrors })
+        foreach (var btn in filters)
         {
-            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 9));
+            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / filters.Length));
             btn.Dock = DockStyle.Fill;
             btn.Margin = new Padding(1, 0, 1, 2);
             buttons.Controls.Add(btn);
         }
+        // Keep full labels when the splitter or reference drawer narrows the list.
+        int minWidth = TextRenderer.MeasureText("仅写入", filterWrites.Font).Width + 14;
+        buttons.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        buttons.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         buttons.SizeChanged += (sender, args) =>
         {
-            bool small = buttons.Width < 520;
-            filterErrors.Text = small ? "错误" : "仅错误";
-            filterWrites.Text = small ? "写入" : "仅写入";
-            filterChanges.Text = small ? "变化" : "仅变化";
+            int rows = buttons.Width < minWidth * filters.Length ? 2 : 1;
+            if (rows == buttons.RowCount) return;
+            buttons.SuspendLayout();
+            int rowHeight = buttons.Height / buttons.RowCount;
+            int extra = rowHeight * (rows - buttons.RowCount);
+            buttons.RowCount = rows;
+            foreach (var btn in filters) buttons.SetColumnSpan(btn, rows);
+            bar.Height += extra;
+            buttons.Height = rowHeight * rows;
+            buttons.ResumeLayout();
         };
 
         var searchWrap = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 1, 8, 0) };
@@ -1114,6 +1128,7 @@ internal sealed partial class MonitorWindow : Form
         if (activeFilter == 8 && call.Method!="验算" && (call.Path??"").IndexOf("STEELCODECHECK",StringComparison.OrdinalIgnoreCase)<0) return false;
         if (activeFilter == 3 && !call.IsChange) return false;
         if (activeFilter == 4 && !call.IsView) return false;
+        if (activeFilter == 9 && call.Method != "操作") return false;
         if (activeFilter == 5 && call.IsObservation) return false;
         if (activeFilter == 6 && (!call.IsObservation || !call.IsChange)) return false;
         if (activeFilter == 2 && (call.IsObservation || String.Equals(call.Method, "GET", StringComparison.OrdinalIgnoreCase)))
@@ -1143,6 +1158,7 @@ internal sealed partial class MonitorWindow : Form
         StyleFilterButton(filterWrites, activeFilter == 2);
         StyleFilterButton(filterChanges, activeFilter == 3);
         StyleFilterButton(filterView, activeFilter == 4);
+        StyleFilterButton(filterActions, activeFilter == 9);
         StyleFilterButton(filterAnalysis, activeFilter == 7);
         StyleFilterButton(filterDesign, activeFilter == 8);
         StyleFilterButton(filterApi, activeFilter == 5);
