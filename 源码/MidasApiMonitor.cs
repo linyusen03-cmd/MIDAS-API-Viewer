@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -128,11 +129,13 @@ internal sealed partial class MonitorWindow : Form
     private readonly Button referenceButton = HeaderButton("格式参考", 88);
 
     private readonly TextBox searchBox = new TextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
+    private const int KeyFilter = 10;
+    private readonly Button filterKey = FilterButton("关键");
     private readonly Button filterAll = FilterButton("全部");
     private readonly Button filterErrors = FilterButton("仅错误");
     private readonly Button filterWrites = FilterButton("仅写入");
     private readonly Button filterActions = FilterButton("操作");
-    private int activeFilter; // 0 all, 1 errors, 2 writes, 3 changes, 4 views, 5 API, 6 external, 7 analysis, 8 design, 9 actions
+    private int activeFilter = KeyFilter;
 
     private readonly DataGridView calls = new DataGridView();
     private readonly Label details = new Label();
@@ -177,7 +180,7 @@ internal sealed partial class MonitorWindow : Form
 
     public MonitorWindow()
     {
-        Text = "MIDAS API 请求查看器  ·  V2.0.2";
+        Text = "MIDAS API 请求查看器  ·  V2.0.3";
         watch = new ModelWatch(ReadForWatch, GenWindow.Observe, DispatchUpdate);
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(1370, 810);
@@ -323,12 +326,13 @@ internal sealed partial class MonitorWindow : Form
         };
         var divider = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Line };
 
-        var filters = new[] { filterAll, filterApi, filterExternal, filterView, filterActions,
-            filterAnalysis, filterDesign, filterWrites, filterChanges, filterErrors };
+        var filters = new[] { filterKey, filterApi, filterExternal, filterView, filterActions,
+            filterAnalysis, filterDesign, filterWrites, filterChanges, filterErrors, filterAll };
         var buttons = new TableLayoutPanel
         {
             Dock = DockStyle.Bottom, Height = 29, RowCount = 1, ColumnCount = filters.Length, Margin = new Padding(0)
         };
+        filterKey.Click += (sender, args) => SetFilter(KeyFilter);
         filterAll.Click += (sender, args) => SetFilter(0);
         filterErrors.Click += (sender, args) => SetFilter(1);
         filterWrites.Click += (sender, args) => SetFilter(2);
@@ -339,15 +343,25 @@ internal sealed partial class MonitorWindow : Form
         filterAnalysis.Click += (sender, args) => SetFilter(7);
         filterDesign.Click += (sender, args) => SetFilter(8);
         filterExternal.Click += (sender, args) => SetFilter(6);
+        // Give the three-character filters room without wrapping at the default width.
+        Action setColumns = () =>
+        {
+            buttons.ColumnStyles.Clear();
+            for (int i = 0; i < buttons.ColumnCount; i++)
+            {
+                float weight = buttons.RowCount == 1 && filters[i].Text.StartsWith("仅") ? 1.25F : 1F;
+                buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, weight));
+            }
+        };
+        setColumns();
         foreach (var btn in filters)
         {
-            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / filters.Length));
             btn.Dock = DockStyle.Fill;
             btn.Margin = new Padding(1, 0, 1, 2);
             buttons.Controls.Add(btn);
         }
         // Keep full labels when the splitter or reference drawer narrows the list.
-        int minWidth = TextRenderer.MeasureText("仅写入", filterWrites.Font).Width + 14;
+        int minWidth = TextRenderer.MeasureText("仅写入", filterWrites.Font).Width + 10;
         buttons.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         buttons.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         buttons.SizeChanged += (sender, args) =>
@@ -357,8 +371,11 @@ internal sealed partial class MonitorWindow : Form
             buttons.SuspendLayout();
             int rowHeight = buttons.Height / buttons.RowCount;
             int extra = rowHeight * (rows - buttons.RowCount);
+            // On two rows the first button spans the odd cell. Keep all labels intact.
             buttons.RowCount = rows;
-            foreach (var btn in filters) buttons.SetColumnSpan(btn, rows);
+            buttons.ColumnCount = rows == 1 ? filters.Length : (filters.Length + 1) / 2;
+            buttons.SetColumnSpan(filterKey, rows);
+            setColumns();
             bar.Height += extra;
             buttons.Height = rowHeight * rows;
             buttons.ResumeLayout();
@@ -751,7 +768,7 @@ internal sealed partial class MonitorWindow : Form
                 if (calls.CurrentRow == row)
                     ShowStatusAndResponse(call);
             }
-            else if (activeFilter == 1 && MatchesFilter(call))
+            else if ((activeFilter == 1 || activeFilter == KeyFilter) && MatchesFilter(call))
             {
                 int index = allCalls.IndexOf(call);
                 if (index >= 0)
@@ -1120,8 +1137,35 @@ internal sealed partial class MonitorWindow : Form
         return calls.Rows.Cast<DataGridViewRow>().FirstOrDefault(item => item.Tag == call);
     }
 
+    // Presentation only. Both exporters still use the unfiltered history of their own scope.
+    private static bool IsKeyEvent(ApiCall call)
+    {
+        if (call.IsChange || call.StatusCode >= 400) return true;
+        if (!call.IsObservation)
+            return call.WatchIssue || !String.Equals(call.Method, "GET", StringComparison.OrdinalIgnoreCase);
+        if (call.Native == null)
+            return call.Method == "监控" || call.WatchIssue;
+
+        switch (call.Native.Kind)
+        {
+            case "apply": case "mode":
+            case "analysis-start": case "analysis-done":
+            case "design-start": case "design-done":
+            case "fault": case "warning":
+                return true;
+            case "file":
+                return call.Path == ".MGBX" || call.Path == ".MGB" || call.Status == "待确认";
+            case "command":
+                return Regex.IsMatch(call.Native.Text, @"^(撤销|撤消|重做|保存|另存为|导入)$");
+            default:
+                // A pre-baseline choice can have WatchIssue set without being an error.
+                return false;
+        }
+    }
+
     private bool MatchesFilter(ApiCall call)
     {
+        if (activeFilter == KeyFilter && !IsKeyEvent(call)) return false;
         if (activeFilter == 1 && call.StatusCode < 400 && !call.WatchIssue)
             return false;
         if (activeFilter == 7 && call.Method!="分析" && (call.Path??"").IndexOf("/doc/ANAL",StringComparison.OrdinalIgnoreCase)<0) return false;
@@ -1153,6 +1197,14 @@ internal sealed partial class MonitorWindow : Form
 
     private void UpdateFilterButtons()
     {
+        bool key = activeFilter == KeyFilter;
+        calls.Columns["elapsed"].Visible = !key;
+        calls.Columns["path"].HeaderText = key ? "对象" : "接口 / 对象";
+        calls.Columns["path"].MinimumWidth = key ? 52 : 5;
+        calls.Columns["path"].FillWeight = key ? 30 : 44;
+        calls.Columns["purpose"].HeaderText = key ? "摘要" : "作用 / 变化";
+        calls.Columns["purpose"].FillWeight = key ? 70 : 56;
+        StyleFilterButton(filterKey, key);
         StyleFilterButton(filterAll, activeFilter == 0);
         StyleFilterButton(filterErrors, activeFilter == 1);
         StyleFilterButton(filterWrites, activeFilter == 2);

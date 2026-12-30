@@ -79,6 +79,17 @@ internal sealed partial class MonitorWindow
     }
     private static void Assert(bool pass,string name){if(!pass)throw new Exception(name);Console.WriteLine("PASS "+name);}
     void TestRelay(){
+        var events=new List<ApiCall>();
+        var reducer=new EventReducer(new NativeMetrics(),events.Add);
+        reducer.Accept(new NativeSignal("UIA","choice","B 25x1.5"));
+        reducer.Accept(new NativeSignal("UIA","choice","B 20x2"));
+        reducer.Accept(new NativeSignal("WinEvent","command","确认"));
+        reducer.Accept(new NativeSignal("WinEvent","apply","应用"){
+            Panel=new PanelState{Name="梁单元内力",Case="ST: 恒荷载",Component="My"}});
+        events.Add(new ApiCall {Method="外部",IsObservation=true,IsChange=true,Path="SECT / 2"});
+        events.Add(new ApiCall {Method="GET",StatusCode=502});
+        Assert(events.Where(MatchesFilter).Select(c=>c.Method).SequenceEqual(new[]{"查看","外部","GET"}) &&
+            MatchesFilter(events[3]),"summary hides scrolling and generic confirmation, retains result, model edit and failure");
         Assert(BuildUpstreamUri("/gen/db/NODE","").AbsoluteUri=="http://127.0.0.1:29188/gen/db/NODE","isolated loopback binding");
         var handle=Handle;
         using(var upstreamTest=new HttpListener())
@@ -101,6 +112,10 @@ internal sealed partial class MonitorWindow
             var get=client.GetAsync(url).Result;
             WaitFor(()=>allCalls.Count==2 && allCalls[0].StatusCode==200);
             Assert(get.Content.ReadAsStringAsync().Result==original,"GET response preserved");
+            Assert(activeFilter==KeyFilter && calls.RowCount==1 && !calls.Columns["elapsed"].Visible,
+                "default summary hides ordinary GET while the full log retains it");
+            SetFilter(0);
+            Assert(calls.RowCount==2 && calls.Columns["elapsed"].Visible,"all restores GET and timing");
             SetFilter(3);
             var put=client.PutAsync(url,new StringContent("{\"Assign\":{\"1\":{\"X\":1,\"Y\":1,\"Z\":3}}}",Encoding.UTF8,"application/json")).Result;
             WaitFor(()=>allCalls.Count==3 && allCalls[0].Verification!=null);
