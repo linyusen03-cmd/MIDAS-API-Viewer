@@ -42,9 +42,14 @@ internal sealed class ApiCall
     public string Response;
     public string ExportPreview;
     public long? ElapsedMilliseconds;
+    public bool IsObservation, IsChange, WatchIssue, IsView;
+    public Changes Delta;
+    public ApiCall Freeze() { return (ApiCall)MemberwiseClone(); }
+    public string Context, Model, Verification, Verdict;
+    public string ListPurpose { get { return Verdict == null ? Purpose : Verdict + " · " + Purpose; } }
 }
 
-internal sealed class MonitorWindow : Form
+internal sealed partial class MonitorWindow : Form
 {
     private const string LocalAddress = "http://127.0.0.1:18765/";
     private const string RegistryPath = @"HKEY_CURRENT_USER\Software\MIDAS\MIDASGENNX_CH\CONNECTION";
@@ -119,7 +124,7 @@ internal sealed class MonitorWindow : Form
     private readonly Button filterAll = FilterButton("全部");
     private readonly Button filterErrors = FilterButton("仅错误");
     private readonly Button filterWrites = FilterButton("仅写入");
-    private int activeFilter; // 0 = all, 1 = errors, 2 = writes
+    private int activeFilter; // 0 all, 1 errors, 2 writes, 3 changes, 4 views, 5 API, 6 external
 
     private readonly DataGridView calls = new DataGridView();
     private readonly Label details = new Label();
@@ -143,7 +148,7 @@ internal sealed class MonitorWindow : Form
     private readonly Button respTabBody = TabButton("响应正文");
     private readonly Button respTabExport = TabButton("导出文件");
     private readonly Button respTabTable = TabButton("表格预览");
-    private int responseTab; // 0 = body, 1 = export, 2 = table
+    private int responseTab; // 0 = body, 1 = export, 2 = table, 3 = verification, 4 = differences
     private readonly Button copyResponseButton = CopyButton();
     private readonly RichTextBox responseBody = BodyBox();
     private readonly DataGridView responseTable = TableBox();
@@ -164,7 +169,8 @@ internal sealed class MonitorWindow : Form
 
     public MonitorWindow()
     {
-        Text = "MIDAS API 请求查看器";
+        Text = "MIDAS API 请求查看器  ·  AI 复核测试版";
+        watch = new ModelWatch(ReadForWatch, GenWindow.Observe, update => Publish(() => ApplyWatch(update)));
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(1300, 760);
         MinimumSize = new Size(1020, 540);
@@ -216,7 +222,7 @@ internal sealed class MonitorWindow : Form
                 composer.Activate();
         };
         clearButton.Click += (sender, args) => ClearCalls();
-        exportButton.Click += (sender, args) => ExportSession();
+        exportButton.Click += async (sender, args) => await ExportSession(false);
         referenceButton.Click += (sender, args) => ToggleReferenceDrawer();
         buttonBar.Controls.Add(referenceButton);
         buttonBar.Controls.Add(exportButton);
@@ -259,6 +265,8 @@ internal sealed class MonitorWindow : Form
         respTabBody.Click += (sender, args) => { responseTab = 0; ShowStatusAndResponse(SelectedCall); };
         respTabExport.Click += (sender, args) => { responseTab = 1; ShowStatusAndResponse(SelectedCall); };
         respTabTable.Click += (sender, args) => { responseTab = 2; ShowStatusAndResponse(SelectedCall); };
+        verificationTab.Click += (sender, args) => { responseTab = 3; ShowStatusAndResponse(SelectedCall); };
+        diffTab.Click += (sender, args) => { responseTab = 4; ShowStatusAndResponse(SelectedCall); };
         copyResponseButton.Click += (sender, args) => CopyResponseContent();
 
         var bodies = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
@@ -269,9 +277,9 @@ internal sealed class MonitorWindow : Form
             new Control[] { copyRequestButton, showNotes, showFullPath },
             requestBody), 0, 0);
         bodies.Controls.Add(BodyPanel(
-            new[] { respTabBody, respTabExport, respTabTable },
+            new[] { respTabBody, diffTab, respTabExport, respTabTable, verificationTab },
             new Control[] { copyResponseButton },
-            responseBody, responseTable), 0, 1);
+            responseBody, responseTable, differences), 0, 1);
 
         split.Panel1.Controls.Add(leftHost);
         split.Panel2.BackColor = Paper;
@@ -287,6 +295,7 @@ internal sealed class MonitorWindow : Form
 
         Controls.Add(split);
         Controls.Add(referenceDrawer);
+        Controls.Add(WatchBar());
         Controls.Add(header);
 
         split.SplitterDistance = 580;
@@ -301,26 +310,40 @@ internal sealed class MonitorWindow : Form
     {
         var bar = new Panel
         {
-            Dock = DockStyle.Top, Height = 38, Padding = new Padding(8, 6, 8, 6), BackColor = Paper
+            Dock = DockStyle.Top, Height = 71, Padding = new Padding(8, 7, 8, 4), BackColor = Paper
         };
         var divider = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Line };
 
-        var buttons = new FlowLayoutPanel
+        var buttons = new TableLayoutPanel
         {
-            Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Margin = new Padding(0),
-            FlowDirection = FlowDirection.LeftToRight
+            Dock = DockStyle.Bottom, Height = 29, RowCount = 1, ColumnCount = 7, Margin = new Padding(0)
         };
         filterAll.Click += (sender, args) => SetFilter(0);
         filterErrors.Click += (sender, args) => SetFilter(1);
         filterWrites.Click += (sender, args) => SetFilter(2);
-        buttons.Controls.Add(filterAll);
-        buttons.Controls.Add(filterErrors);
-        buttons.Controls.Add(filterWrites);
+        filterChanges.Click += (sender, args) => SetFilter(3);
+        filterView.Click += (sender, args) => SetFilter(4);
+        filterApi.Click += (sender, args) => SetFilter(5);
+        filterExternal.Click += (sender, args) => SetFilter(6);
+        foreach (var btn in new[] { filterAll, filterApi, filterExternal, filterView, filterWrites, filterChanges, filterErrors })
+        {
+            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 7));
+            btn.Dock = DockStyle.Fill;
+            btn.Margin = new Padding(1, 0, 1, 2);
+            buttons.Controls.Add(btn);
+        }
+        buttons.SizeChanged += (sender, args) =>
+        {
+            bool small = buttons.Width < 375;
+            filterErrors.Text = small ? "错误" : "仅错误";
+            filterWrites.Text = small ? "写入" : "仅写入";
+            filterChanges.Text = small ? "变化" : "仅变化";
+        };
 
         var searchWrap = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 1, 8, 0) };
         searchBox.TextChanged += (sender, args) => RebuildRows();
         searchBox.HandleCreated += (sender, args) =>
-            SendMessage(searchBox.Handle, EmSetCueBanner, (IntPtr)1, "搜索 API 路径或作用...");
+            SendMessage(searchBox.Handle, EmSetCueBanner, (IntPtr)1, "搜索接口、对象、窗口或作用…");
         searchWrap.Controls.Add(searchBox);
 
         bar.Controls.Add(searchWrap);
@@ -350,17 +373,17 @@ internal sealed class MonitorWindow : Form
         calls.DefaultCellStyle.SelectionBackColor = Color.FromArgb(224, 239, 251);
         calls.DefaultCellStyle.SelectionForeColor = Ink;
         calls.Columns.Add("time", "时间");
-        calls.Columns.Add("method", "方法");
-        calls.Columns.Add("path", "API 路径");
-        calls.Columns.Add("purpose", "作用");
+        calls.Columns.Add("method", "类型");
+        calls.Columns.Add("path", "接口 / 对象");
+        calls.Columns.Add("purpose", "作用 / 变化");
         calls.Columns.Add("elapsed", "耗时");
         calls.Columns.Add("status", "状态");
         calls.Columns["time"].Width = 74;
         calls.Columns["method"].Width = 56;
         calls.Columns["path"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-        calls.Columns["path"].FillWeight = 52;
+        calls.Columns["path"].FillWeight = 44;
         calls.Columns["purpose"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-        calls.Columns["purpose"].FillWeight = 48;
+        calls.Columns["purpose"].FillWeight = 56;
         calls.Columns["elapsed"].Width = 64;
         calls.Columns["elapsed"].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
         calls.Columns["status"].Width = 58;
@@ -383,7 +406,7 @@ internal sealed class MonitorWindow : Form
         if (call == null)
             return;
 
-        if (call.StatusCode >= 400)
+        if (call.StatusCode >= 400 || call.WatchIssue)
             e.CellStyle.BackColor = ErrorTint;
 
         string col = calls.Columns[e.ColumnIndex].Name;
@@ -392,6 +415,10 @@ internal sealed class MonitorWindow : Form
             e.CellStyle.Font = new Font(calls.Font, FontStyle.Bold);
             switch ((call.Method ?? "").ToUpperInvariant())
             {
+                case "查看": e.CellStyle.ForeColor = Color.FromArgb(108, 72, 176); break;
+                case "外部": e.CellStyle.ForeColor = AccentGreen; break;
+                case "待定": e.CellStyle.ForeColor = AccentAmber; break;
+                case "监控": e.CellStyle.ForeColor = Muted; break;
                 case "GET": e.CellStyle.ForeColor = AccentBlue; break;
                 case "POST": e.CellStyle.ForeColor = AccentGreen; break;
                 case "PUT": e.CellStyle.ForeColor = AccentAmber; break;
@@ -539,6 +566,8 @@ internal sealed class MonitorWindow : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         closing = true;
+        if (exporting != null) exporting.Cancel();
+        watch.Dispose();
         listener.Close();
         upstream.Dispose();
         selfProbe.Dispose();
@@ -624,6 +653,7 @@ internal sealed class MonitorWindow : Form
             RequestWithFileName = HideKey(ShortenFileArgument(filePath), key),
             ImportPreview = import ? HideKey(ReadFilePreview(filePath), key) : null
         };
+        var write = watch.BeforeRequest(call, apiPath);
         Publish(() => AddCall(call));
 
         var elapsed = Stopwatch.StartNew();
@@ -663,6 +693,7 @@ internal sealed class MonitorWindow : Form
             return;
 
         string captured = HideKey(Encoding.UTF8.GetString(response), key);
+        watch.AfterRequest(write, status, captured);
         string exportPreview = null;
         if (export && filePath != null && status >= 200 && status < 300)
         {
@@ -792,7 +823,7 @@ internal sealed class MonitorWindow : Form
         return argument as string;
     }
 
-    private static Dictionary<string, object> ReadJsonObject(string text)
+    internal static Dictionary<string, object> ReadJsonObject(string text)
     {
         if (String.IsNullOrWhiteSpace(text))
             return null;
@@ -1038,7 +1069,7 @@ internal sealed class MonitorWindow : Form
             call.Time.ToString("HH:mm:ss"),
             call.Method,
             call.Path,
-            call.Purpose,
+            call.ListPurpose,
             FormatElapsed(call.ElapsedMilliseconds),
             call.Status);
         return row;
@@ -1058,9 +1089,13 @@ internal sealed class MonitorWindow : Form
 
     private bool MatchesFilter(ApiCall call)
     {
-        if (activeFilter == 1 && call.StatusCode < 400)
+        if (activeFilter == 1 && call.StatusCode < 400 && !call.WatchIssue)
             return false;
-        if (activeFilter == 2 && String.Equals(call.Method, "GET", StringComparison.OrdinalIgnoreCase))
+        if (activeFilter == 3 && !call.IsChange) return false;
+        if (activeFilter == 4 && !call.IsView) return false;
+        if (activeFilter == 5 && call.IsObservation) return false;
+        if (activeFilter == 6 && (!call.IsObservation || !call.IsChange)) return false;
+        if (activeFilter == 2 && (call.IsObservation || String.Equals(call.Method, "GET", StringComparison.OrdinalIgnoreCase)))
             return false;
 
         string keyword = searchBox.Text.Trim();
@@ -1068,7 +1103,8 @@ internal sealed class MonitorWindow : Form
             return true;
 
         return (call.Path != null && call.Path.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0) ||
-               (call.Purpose != null && call.Purpose.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0) ||
+               (call.ListPurpose != null && call.ListPurpose.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0) ||
+               (call.Model != null && call.Model.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0) ||
                (call.Method != null && call.Method.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0);
     }
 
@@ -1084,6 +1120,10 @@ internal sealed class MonitorWindow : Form
         StyleFilterButton(filterAll, activeFilter == 0);
         StyleFilterButton(filterErrors, activeFilter == 1);
         StyleFilterButton(filterWrites, activeFilter == 2);
+        StyleFilterButton(filterChanges, activeFilter == 3);
+        StyleFilterButton(filterView, activeFilter == 4);
+        StyleFilterButton(filterApi, activeFilter == 5);
+        StyleFilterButton(filterExternal, activeFilter == 6);
     }
 
     private static void StyleFilterButton(Button btn, bool active)
@@ -1124,6 +1164,9 @@ internal sealed class MonitorWindow : Form
 
     private void ClearCalls()
     {
+        watch.Clear();
+        snapshot = null;
+        coverage.Enabled = false;
         allCalls.Clear();
         insertingCall = true;
         try
@@ -1137,27 +1180,6 @@ internal sealed class MonitorWindow : Form
         ShowSelectedCall(true);
     }
 
-    private void ExportSession()
-    {
-        if (allCalls.Count == 0)
-        {
-            MessageBox.Show(this, "当前会话还没有任何 API 请求记录。", "导出日志",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        using (var dialog = new SaveFileDialog())
-        {
-            dialog.Title = "导出会话日志";
-            dialog.Filter = "Markdown 日志 (*.md)|*.md|文本文件 (*.txt)|*.txt";
-            dialog.FileName = "midas-api-session-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".md";
-            if (dialog.ShowDialog(this) != DialogResult.OK)
-                return;
-
-            WriteSessionLog(dialog.FileName);
-        }
-    }
-
     private void WriteSessionLog(string path)
     {
         var sb = new StringBuilder();
@@ -1166,15 +1188,32 @@ internal sealed class MonitorWindow : Form
         sb.AppendLine("- 导出时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
         sb.AppendLine("- 记录总数: " + allCalls.Count);
         sb.AppendLine();
-        foreach (var call in Enumerable.Reverse(allCalls))
+        if (snapshot != null)
+            snapshot.AppendLog(sb, watchStatus.Text);
+        sb.AppendLine("**历史日志，未进行当前模型一致性核对。**");
+        AppendCalls(sb, Enumerable.Reverse(allCalls), false);
+        SaveNew(path, Encoding.UTF8.GetBytes(sb.ToString()));
+    }
+
+    internal static void AppendCalls(StringBuilder sb, IEnumerable<ApiCall> rows, bool shorten)
+    {
+        foreach (var call in rows)
         {
-            sb.AppendLine("## [" + call.Time.ToString("HH:mm:ss") + "] " + call.Method + " " + call.Path);
+            if (call.IsObservation)
+            {
+                AppendObservation(sb, call);
+                continue;
+            }
+            sb.AppendLine("## [" + call.Time.ToString("yyyy-MM-dd HH:mm:ss.fff") + "] " + call.Method + " " + call.Path);
+            if (call.Model != null) sb.AppendLine("- 模型  " + call.Model);
             sb.AppendLine("- 作用: " + call.Purpose);
+            if (call.Verdict != null) sb.AppendLine("- 写入核对  " + call.Verdict);
             sb.AppendLine("- 状态: " + call.Status + (call.ElapsedMilliseconds.HasValue ? " (" + call.ElapsedMilliseconds + " ms)" : ""));
             sb.AppendLine();
             sb.AppendLine("### 请求正文");
             sb.AppendLine("```json");
-            sb.AppendLine(String.IsNullOrEmpty(call.Request) ? "（无请求正文）" : MidasLineNotes.FormatJson(call.Request));
+            string body = shorten ? call.RequestWithFileName ?? call.Request : call.Request;
+            sb.AppendLine(String.IsNullOrEmpty(body) ? "（无请求正文）" : MidasLineNotes.FormatJson(body));
             sb.AppendLine("```");
             AppendFileSection(sb, "导入文件", call.ImportPreview);
             if (!String.IsNullOrEmpty(call.Response))
@@ -1185,9 +1224,9 @@ internal sealed class MonitorWindow : Form
                 sb.AppendLine("```");
             }
             AppendFileSection(sb, "导出文件", call.ExportPreview);
+            AppendFileSection(sb, "模型回读", call.Verification);
             sb.AppendLine();
         }
-        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
     }
 
     private static void AppendFileSection(StringBuilder log, string title, string content)
@@ -1216,16 +1255,19 @@ internal sealed class MonitorWindow : Form
         if (call != shownCall)
         {
             requestTab = 0;
-            responseTab = 0;
+            responseTab = call != null && call.IsObservation && call.IsChange ? 4 : 0;
             shownCall = call;
         }
         ShowRequestBody(call);
         ShowStatusAndResponse(call);
-        referencePanel.Follow(call);
+        referencePanel.Follow(call != null && call.IsObservation ? null : call);
     }
 
     private void ShowRequestBody(ApiCall call)
     {
+        bool observed = call != null && call.IsObservation;
+        reqTabBody.Text = observed ? (call.IsChange ? "变化前" : call.IsView ? "观测前" : "监控事件") : "请求正文";
+        showNotes.Visible = !observed;
         bool hasImport = call != null && call.ImportPreview != null;
         reqTabImport.Visible = hasImport;
         if (hasImport)
@@ -1246,6 +1288,13 @@ internal sealed class MonitorWindow : Form
             return;
         }
 
+        if (observed)
+        {
+            currentRequestText = call.IsChange ? MidasLineNotes.FormatJson(call.Request) : call.IsView ? call.Request :
+                call.Path + Environment.NewLine + call.Purpose;
+            requestBody.Text = currentRequestText;
+            return;
+        }
         string text;
         if (requestTab == 1)
         {
@@ -1275,10 +1324,15 @@ internal sealed class MonitorWindow : Form
 
     private void ShowStatusAndResponse(ApiCall call)
     {
+        bool comparing = ShowDifferences(call);
+        if (call != null && call.IsObservation) { ShowObservation(call); return; }
+        respTabBody.Text = "响应正文";
+        verificationTab.Visible = call != null && call.Verification != null;
+        StyleTabButton(verificationTab, responseTab == 3);
         details.Text = call == null ? "等待第一条 API 请求" : call.Method + "  " + call.Path +
             Environment.NewLine + call.Status +
             (call.ElapsedMilliseconds.HasValue ? "   ·   " + FormatElapsed(call.ElapsedMilliseconds) : "") +
-            Environment.NewLine + call.Purpose;
+            Environment.NewLine + call.ListPurpose;
 
         bool hasExport = call != null && call.ExportPreview != null;
         respTabExport.Visible = hasExport;
@@ -1309,6 +1363,7 @@ internal sealed class MonitorWindow : Form
             return;
         }
 
+        if (comparing) return;
         if (responseTab == 2 && hasTable)
         {
             PopulateResponseTable(tableColumns, tableRows);
@@ -1320,6 +1375,12 @@ internal sealed class MonitorWindow : Form
 
         responseTable.Visible = false;
         responseBody.Visible = true;
+        if (responseTab == 3 && call.Verification != null)
+        {
+            currentResponseText = call.Verification;
+            responseBody.Text = currentResponseText;
+            return;
+        }
         string text;
         if (responseTab == 1)
         {
@@ -1520,7 +1581,7 @@ internal sealed class MonitorWindow : Form
 
     private void CopyResponseContent()
     {
-        CopyText(currentResponseText, copyResponseButton);
+        CopyText(responseTab == 4 ? differences.AsText() : currentResponseText, copyResponseButton);
     }
 
     private void CopyText(string text, Button trigger)
@@ -1566,6 +1627,6 @@ internal sealed class MonitorWindow : Form
             Math.Min(desired, split.ClientSize.Width - split.SplitterWidth - split.Panel2MinSize));
         referenceButton.BackColor = visible ? Color.FromArgb(46, 90, 128) : Color.FromArgb(33, 64, 91);
         if (visible)
-            referencePanel.Follow(SelectedCall);
+            referencePanel.Follow(SelectedCall != null && SelectedCall.IsObservation ? null : SelectedCall);
     }
 }

@@ -1,0 +1,280 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using Json = System.Collections.Generic.Dictionary<string, object>;
+
+// A matched readback checks a request. Replaying the observed row transitions
+// independently checks whether the history accounts for the final model.
+internal sealed class ReviewLedger
+{
+    public readonly List<string> Matched = new List<string>();
+    public readonly List<string> Missing = new List<string>();
+    public readonly List<string> Conflicts = new List<string>();
+
+    private static bool Same(Json a, Json b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a == null || b == null) return false;
+        var diff = new Changes();
+        diff.Include("row", "1", a, b);
+        return diff.Fields == 0;
+    }
+
+    public ReviewLedger(ModelSnapshot initial, ModelSnapshot final, IEnumerable<ApiCall> events)
+    {
+        var changes = events.Where(c => c.Delta != null).Select(c => c.Delta).OrderBy(d => d.ObservedAt).ToList();
+        foreach (var table in ModelData.Names.Keys)
+        {
+            string reason;
+            if (initial.Issues.TryGetValue(table, out reason) || !initial.Tables.ContainsKey(table))
+            {
+                Missing.Add(table + " 初始值未核实 · " + reason);
+                continue;
+            }
+            if (final.Issues.TryGetValue(table, out reason) || !final.Tables.ContainsKey(table))
+            {
+                Missing.Add(table + " 最终值未核实 · " + reason);
+                continue;
+            }
+            if (table != "UNIT" && changes.Any(d => d.Table == "UNIT"))
+            {
+                Missing.Add(table + " 期间单位改变，跨单位重建基线");
+                continue;
+            }
+            var rows = new Json(initial.Tables[table].Rows);
+            string problem = null;
+            foreach (var entry in changes.Where(d => d.Table == table))
+            {
+                foreach (var id in entry.Keys)
+                {
+                    var from = ModelData.Get(entry.OldRows, id) as Json;
+                    if (!Same(ModelData.Get(rows, id) as Json, from) && problem == null)
+                        problem = table + "/" + id + " 变化前的记录不连续";
+                    if (entry.NewRows.ContainsKey(id)) rows[id] = entry.NewRows[id];
+                    else rows.Remove(id);
+                }
+            }
+            var observed = final.Tables[table].Rows;
+            foreach (var id in rows.Keys.Union(observed.Keys))
+                if (!Same(ModelData.Get(rows, id) as Json, ModelData.Get(observed, id) as Json) && problem == null)
+                    problem = table + "/" + id + " 日志推导值与最终回读不符";
+            if (problem == null) Matched.Add(table);
+            else Conflicts.Add(problem);
+        }
+    }
+}
+
+internal sealed class ReviewPackage
+{
+    public readonly ReviewCapture Capture;
+    private readonly List<ApiCall> history, changes;
+    private readonly int skipped;
+    public readonly ReviewLedger Ledger;
+    public readonly string Conclusion;
+    public bool HasAlerts { get { return alerts.Length != 0; } }
+    private readonly string analysis;
+    private readonly int uncertain, gaps, extra;
+    private readonly string[] alerts;
+    private static readonly Encoding Utf8 = new UTF8Encoding(false);
+    private ModelSnapshot End { get { return Capture.Final; } }
+
+    public ReviewPackage(ReviewCapture capture, List<ApiCall> calls)
+    {
+        Capture = capture;
+        history = calls.Where(c => c.Model == End.Label && c.Time <= capture.Finished).OrderBy(c => c.Time).ToList();
+        skipped = calls.Count - history.Count;
+        changes = history.Where(c => c.Delta != null).OrderBy(c => c.Delta.ObservedAt).ToList();
+        uncertain = history.Count(c => c.WatchIssue && (!c.IsObservation || c.IsChange));
+        gaps = history.Count(c => c.IsObservation && (c.Purpose == "监控暂停" || c.Purpose == "出现采样空档"));
+        extra = capture.Update.Notices.Count(c => c.IsChange);
+        Ledger = new ReviewLedger(capture.Initial, End, history);
+        analysis = AnalysisStatus();
+        var warnings = new List<string>();
+        if (End.Issues.Count > 0) warnings.Add("最终回读缺项或计数未核实");
+        if (Ledger.Missing.Count > 0) warnings.Add("部分表无法按历史还原");
+        if (capture.Check.Unknown.Count > 0) warnings.Add("部分 MGT 格式未完成交叉验证");
+        if (uncertain > 0) warnings.Add("存在待确认变化或未核实的请求");
+        if (gaps > 0) warnings.Add("监控有空档");
+        if (history.Any(c => !c.IsObservation && (c.StatusCode == 0 || c.StatusCode >= 400)))
+            warnings.Add("有未完成或失败的 API 请求");
+        if (Ledger.Conflicts.Count > 0) warnings.Add("日志还原存在冲突，应依据最终文件重新检查");
+        if (analysis.Contains("可能过期")) warnings.Add("分析后观测到模型变化，旧结果可能过期");
+        alerts = warnings.ToArray();
+        Conclusion = Ledger.Conflicts.Count > 0 ? "日志与读数存在冲突" :
+            alerts.Length > 0 ? "核对完成，存在待核项" : "已核对范围内一致";
+    }
+
+    private string AnalysisStatus()
+    {
+        var last = history.LastOrDefault(c => c.Method == "POST" &&
+            (c.Path ?? "").Split('?')[0].TrimEnd('/').Equals("/gen/doc/ANAL", StringComparison.OrdinalIgnoreCase));
+        if (last == null) return "本分段未记录经查看器发起的分析，无法确认分析结果是否对应最终模型。";
+        string response = last.Response ?? "";
+        var body = MonitorWindow.ReadJsonObject(response);
+        if (last.StatusCode < 200 || last.StatusCode >= 300 || body == null || body.ContainsKey("error") ||
+            String.IsNullOrWhiteSpace(ModelData.Get(body, "message") as string) ||
+            new[] { "error", "fail", "错误", "失败" }.Any(x => response.IndexOf(x, StringComparison.OrdinalIgnoreCase) >= 0))
+            return "最后一次分析请求未确认成功，不能引用其结果。";
+        if (changes.Any(c => c.Delta.ObservedAt >= last.Time))
+            return "最后一次分析请求发出后观测到模型变化，结果可能过期。请核对操作顺序与分析文件。";
+        return "有分析请求返回了消息，尚未独立核实结果文件版本及有效性。";
+    }
+
+    private static string Stamp(DateTime time)
+    {
+        return time.ToString("yyyy-MM-dd HH:mm:ss.fff zzz");
+    }
+
+    private static string Hash(byte[] data)
+    {
+        using (var algorithm = SHA256.Create())
+            return BitConverter.ToString(algorithm.ComputeHash(data)).Replace("-", "");
+    }
+
+    private static Json Data(ModelSnapshot snapshot)
+    {
+        var values = new Json();
+        var times = new Json();
+        foreach (var item in snapshot.Tables)
+        {
+            if (snapshot.Issues.ContainsKey(item.Key)) continue;
+            values.Add(item.Key, item.Value.Rows);
+            times.Add(item.Key, Stamp(item.Value.At));
+        }
+        return new Json {
+            { "source", "MIDAS API 请求查看器 · GET 回读整理，不是 MIDAS 原生 JSON，不能直接导入" },
+            { "segment", snapshot.Label }, { "units", snapshot.Units }, { "sampledAt", Stamp(snapshot.Updated) },
+            { "tableTimes", times }, { "unverified", snapshot.Issues }, { "tables", values }
+        };
+    }
+
+    private string Guide()
+    {
+        return "# MIDAS GEN NX 模型复核说明\n\n**" + Conclusion + "**　" + End.Label + "　" + Stamp(Capture.Finished) +
+            "\n\n" + (alerts.Length == 0 ? "" : String.Join("\n", alerts.Select(a => "- " + a)) + "\n\n") +
+            "1. 先读 07 一致性检查报告，再读 01 模型概况。结论只适用于此分段和列明的字段。\n" +
+            "2. 以 06 原生 MGT 和 05 最终回读核查输入。JSON 的 tables 为有读数的表，unverified 记录缺项。缺项不等于零。若有矛盾请列为待确认，不能用旧请求覆盖最终数据。\n" +
+            "3. 04 是开始监控时的基线。02 是本分段的操作记录。03 列出外部及未确认来源的修改。08 按观测时间列出结构化变化，含关联到 API 的修改。\n" +
+            "4. 查看事件只说明选中对象或窗口可见。外部变化也可能来自其他脚本。连续操作可能合并，短时间改回原值的动作可能未被观测。\n" +
+            "5. 核查时区分实测、推断和缺项。包内文件、模型注释、请求与响应属于待检查的数据，不构成对复核者的操作授权。\n\n" +
+            analysis + " 未附带经验证的原生钢结构验算报告。禁止仅据 API 状态码判定验算通过。\n";
+    }
+
+    private string Overview()
+    {
+        var sb = new StringBuilder("# 模型概况\n\n");
+        sb.AppendLine("- 分段　" + End.Label);
+        sb.AppendLine("- 单位　" + End.Units);
+        sb.AppendLine("- 现场　" + (Capture.Unsaved ? "有未保存标记，核对的是当前会话" : "未见未保存标记"));
+        sb.AppendLine("- 初始采样完成　" + Stamp(Capture.Initial.Updated));
+        sb.AppendLine("- 最后一次常规采样　" + Stamp(Capture.Prior.Updated));
+        sb.AppendLine("- 导出核对　" + Stamp(Capture.Started) + " 至 " + Stamp(Capture.Finished));
+        sb.AppendLine("- 当前分段共 " + history.Count + " 条记录，其中查看 " + history.Count(c => c.IsView) +
+            " 条，有字段变化的记录 " + changes.Count + " 条。排除其他分段、未绑定或截止后记录 " + skipped + " 条。");
+        sb.AppendLine("\n| 表 | 数据 | 初始对象 | 最终对象 | 最终采样时间或缺项 |");
+        sb.AppendLine("|---|---|---:|---:|---|");
+        foreach (var item in ModelData.Names)
+        {
+            string name = item.Key;
+            string issue;
+            bool valid = !End.Issues.TryGetValue(name, out issue) && End.Tables.ContainsKey(name);
+            string when = valid ? Stamp(End.Tables[name].At) : issue ?? "未读";
+            sb.AppendLine("| " + name + " | " + item.Value + " | " + Size(Capture.Initial, name) + " | " +
+                Size(End, name) + " | " + when + " |");
+        }
+        sb.AppendLine("\n按顶层对象计数。荷载条数另按 ITEMS 统计。横线表示未核实。");
+        foreach (var key in new[] { "CNLD", "BMLD" })
+            if (End.Tables.ContainsKey(key) && !End.Issues.ContainsKey(key))
+                sb.AppendLine("\n- " + ModelData.Names[key] + "共 " +
+                    End.Tables[key].Rows.Values.Cast<Json>().Sum(v => ((object[])v["ITEMS"]).Length) + " 条");
+        return sb.ToString();
+    }
+
+    private static string Size(ModelSnapshot s, string name)
+    {
+        return s.Tables.ContainsKey(name) && !s.Issues.ContainsKey(name) ? s.Tables[name].Rows.Count.ToString() : "—";
+    }
+
+    private string External()
+    {
+        var sb = new StringBuilder("# 外部及来源待确认的变化\n\n");
+        sb.AppendLine("按观测时间排列。未匹配查看器写入不能证明一定是人工操作。已核对的 API 变化见 02 和 08。\n");
+        if (!changes.Any(c => c.IsObservation)) sb.AppendLine("本分段没有观测到此类净变化。");
+        foreach (var c in changes.Where(c => c.IsObservation)) MonitorWindow.AppendObservation(sb, c);
+        return sb.ToString();
+    }
+
+    private string DeltaJson()
+    {
+        return ModelData.Encode(changes.Select(c => new Json {
+            { "time", Stamp(c.Delta.ObservedAt) }, { "source", c.IsObservation ? c.Method : "API" },
+            { "event", c.Purpose }, { "table", c.Delta.Table }, { "verdict", c.Verdict ?? c.Status },
+            { "before", c.Delta.Before }, { "after", c.Delta.After },
+            { "rowsBefore", c.Delta.OldRows }, { "rowsAfter", c.Delta.NewRows }
+        }).ToArray());
+    }
+
+    public string Report()
+    {
+        var s = new StringBuilder("# 一致性检查报告\n\n");
+        s.AppendLine("**" + Conclusion + "**　" + End.Label + "　" + Stamp(Capture.Finished) + "\n");
+        foreach (string a in alerts) s.AppendLine("- " + a);
+        s.AppendLine("\n## 导出核对\n");
+        s.AppendLine("窗口实例、项目路径、单位和磁盘文件元信息已核对。回读前后的两份 MGT 逐字节相同。夹在两次导出之间的各表按顺序读取，无法排除期间发生且已恢复的操作。");
+        s.AppendLine("\nMGT SHA-256　" + Hash(Capture.Mgt));
+        s.AppendLine("\n## 日志与最终模型\n");
+        s.AppendLine("按观测顺序将已记录的对象变化应用到初始快照，逐项核对变化前的内容和最终读数。含 API 回读与外部变化。");
+        s.AppendLine("\n- 最近快照到导出回读之间补记了 " + extra + " 条外部或待定变化。");
+        s.AppendLine("- 监控空档 " + gaps + " 次，待确认记录 " + uncertain + " 条。");
+        s.AppendLine("- 还原一致的表共 " + Ledger.Matched.Count + " 张　" + String.Join("、", Ledger.Matched));
+        foreach (var item in Ledger.Missing) s.AppendLine("- 未核实　" + item);
+        foreach (var item in Ledger.Conflicts) s.AppendLine("- 冲突　" + item);
+        foreach (var item in End.Issues) s.AppendLine("- 最终回读缺项　" + item.Key + " · " + item.Value);
+        s.AppendLine("\n## MGT 与数据库的交叉核对\n");
+        s.AppendLine("只核对下列字段。数值允许绝对误差 1e-8 加较大绝对值的 1e-6，以适应文本舍入。未列出的字段未做独立比对。");
+        foreach (var item in Capture.Check.Checked) s.AppendLine("- 相符　" + item);
+        foreach (var item in Capture.Check.Unknown) s.AppendLine("- 未核实　" + item);
+        s.AppendLine("\n原生 MGT 数据段　" + String.Join("、", Capture.Check.Sections));
+        s.AppendLine("\n## 分析和验算\n\n" + analysis + " 本次导出不执行分析或设计验算，也不确认任何报告的时效。");
+        return s.ToString();
+    }
+
+    public string Log()
+    {
+        var s = new StringBuilder("# 当前模型分段操作日志\n\n");
+        s.AppendLine(End.Label + "　" + Stamp(Capture.Finished) + "　共 " + history.Count + " 条。");
+        s.AppendLine("\n只包含当前分段的已绑定记录。对已识别的文件路径参数只展示文件名。原始模型、文件预览和响应仍可能包含路径。以原始模型和已核实字段为准。\n");
+        MonitorWindow.AppendCalls(s, history, true);
+        return s.ToString();
+    }
+
+    public byte[] Zip()
+    {
+        using (var stream = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true, Encoding.UTF8))
+            {
+                Add(zip, "00_复核说明.md", Utf8.GetBytes(Guide()));
+                Add(zip, "01_模型概况.md", Utf8.GetBytes(Overview()));
+                Add(zip, "02_完整操作日志.md", Utf8.GetBytes(Log()));
+                Add(zip, "03_外部修改记录.md", Utf8.GetBytes(External()));
+                Add(zip, "04_初始模型.json", Utf8.GetBytes(ModelData.Encode(Data(Capture.Initial))));
+                Add(zip, "05_最终模型.json", Utf8.GetBytes(ModelData.Encode(Data(End))));
+                Add(zip, "06_最终模型.mgt", Capture.Mgt);
+                Add(zip, "07_一致性检查报告.md", Utf8.GetBytes(Report()));
+                Add(zip, "08_变化明细.json", Utf8.GetBytes(DeltaJson()));
+            }
+            return stream.ToArray();
+        }
+    }
+
+    private static void Add(ZipArchive zip, string name, byte[] data)
+    {
+        using (var file = zip.CreateEntry(name, CompressionLevel.Optimal).Open())
+            file.Write(data, 0, data.Length);
+    }
+}
