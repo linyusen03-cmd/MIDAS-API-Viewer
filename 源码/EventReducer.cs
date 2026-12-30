@@ -48,7 +48,7 @@ internal static class MonitorText
     }
     public static bool IsCommand(string text)
     {
-        return Regex.IsMatch(text, @"确认|确定|适用|应用|取消|验算|分析|设计|撤销|撤消|重做|生成|编辑|更新|修改|删除|添加|关闭|导入|保存|计算|内力|截面|荷载|位移|反力|应力|强度|稳定|剪切|弯矩|组合|数值|变形|长细比|刚度|^([MF][xyzwtb]|OK|Apply|Cancel)$",RegexOptions.IgnoreCase);
+        return Regex.IsMatch(text, @"确认|确定|适用|应用|取消|验算|分析|设计|撤销|撤消|重做|生成|编辑|更新|修改|删除|添加|关闭|导入|保存|计算|内力|截面|荷载|位移|反力|应力|强度|稳定|剪切|弯矩|组合|数值|变形|镜像|长细比|刚度|^([MF][xyzwtb]|OK|Apply|Cancel)$",RegexOptions.IgnoreCase);
     }
 }
 
@@ -56,7 +56,6 @@ internal sealed class EventReducer
 {
     private readonly NativeMetrics stats;
     private readonly Action<ApiCall> emit;
-    private readonly List<NativeSignal> recent = new List<NativeSignal>();
     private readonly Dictionary<string, string> open = new Dictionary<string, string>();
     private readonly Dictionary<string, DateTime> once = new Dictionary<string, DateTime>();
     private string lastChoice, lastPage;
@@ -66,24 +65,6 @@ internal sealed class EventReducer
     {
         stats = metrics;
         emit = sink;
-    }
-
-    // Pair notifications one-to-one. Two calls from the same channel are never
-    // merged just because the operator is fast.
-    private bool Twin(NativeSignal s)
-    {
-        recent.RemoveAll(x => (s.Received - x.Received).TotalMilliseconds > 450);
-        var match = recent.FirstOrDefault(x => x.Kind == s.Kind && x.Source != s.Source &&
-            x.Control == s.Control && (s.Kind == "apply" || x.Text == s.Text) &&
-            Math.Abs((x.Received - s.Received).TotalMilliseconds) <= 200);
-        if (match != null)
-        {
-            recent.Remove(match);
-            Interlocked.Increment(ref stats.Duplicates);
-            return true;
-        }
-        recent.Add(s);
-        return false;
     }
 
     private bool Repeat(NativeSignal s, string key, int ms)
@@ -118,7 +99,6 @@ internal sealed class EventReducer
         switch(s.Kind)
         {
             case "apply":
-                if (!s.Paired && Twin(s)) return;
                 var panel = s.Panel;
                 if (panel == null || panel.Name.Length == 0)
                     Send(s, "查看", "应用", "应用 · 未识别面板", "待确认", "已收到调用，未取得有效面板快照。", true);
@@ -133,6 +113,9 @@ internal sealed class EventReducer
                 if (text == "" || text == lastPage) return;
                 lastPage = text; lastChoice = "";
                 Send(s, "查看", "页签", text, "已切换", "页签或功能区已显示。");
+                return;
+            case "mode":
+                Send(s, "查看", "处理模式", text, "已观测", s.Context);
                 return;
             case "selection":
                 Send(s, "查看", "选择集", text == "" ? "清空选择" : "选中 · " + text, "已观测", "选择状态变化，不推断操作目的。");
@@ -151,7 +134,7 @@ internal sealed class EventReducer
                 }
                 return;
             case "command":
-                if (text.Length == 0 || Twin(s)) return;
+                if (text.Length == 0) return;
                 Send(s, "操作", "控件调用", text, "已触发", (s.Context ?? "") + " · 需依据回读、消息或输出确认执行结果。");
                 return;
             case "save":
@@ -227,7 +210,11 @@ internal sealed class MessageFeed
         prior[id]=lines;
         int keep=Math.Min(old.Length,lines.Length);
         while (keep>0 && !old.Skip(old.Length-keep).SequenceEqual(lines.Take(keep))) keep--;
-        foreach(string line in lines.Skip(keep))
+        // GEN rewrites the last progress line in place (ELEM. : n OF 51).
+        // Suffix/prefix overlap alone would replay the entire solve each time.
+        int prefix=0;
+        while(prefix<old.Length && prefix<lines.Length && old[prefix]==lines[prefix])prefix++;
+        foreach(string line in lines.Skip(Math.Max(keep,prefix)))
         {
             string kind=null;
             if (Regex.IsMatch(line,@"^(?:\*+\s*)?(?:ERROR|WARNING|FATAL|错误|警告)|分析失败|验算失败|分析已取消|分析已中止|未能完成|验算已取消",RegexOptions.IgnoreCase))
@@ -255,7 +242,7 @@ internal static class FeedExtensions
 // Windows can report the same control through two accessibility providers.
 // Emit every WinEvent invocation. Hold only UIA-only candidates while waiting
 // for the matching WinEvent, preserving repeated clicks from the same source.
-internal sealed class ApplyMerger
+internal sealed class InvocationMerger
 {
     private readonly List<NativeSignal> primary=new List<NativeSignal>();
     private readonly List<NativeSignal> waiting=new List<NativeSignal>();
@@ -264,23 +251,59 @@ internal sealed class ApplyMerger
     private volatile int pending;
     public int Pending { get {return pending;} }
 
-    public ApplyMerger(NativeMetrics stats,Action<NativeSignal> emit)
+    public InvocationMerger(NativeMetrics stats,Action<NativeSignal> emit)
     {
         metrics=stats;deliver=emit;
     }
 
-    private static bool Pair(NativeSignal a,NativeSignal b)
+    // Some GEN builds clear the selected elements while redrawing the plot.
+    // Pair a late UIA callback with the original WinEvent only across that
+    // particular transition. Never collapse two primary invocations.
+    private const int RedrawMs=600;
+    private long cleared;
+    public void ObserveSelection(NativeSignal s)
     {
-        if(a.Control!=b.Control || Math.Abs((a.Received-b.Received).TotalMilliseconds)>155)return false;
+        cleared=s.Text=="" ? s.Entered : 0;
+    }
+    private bool Pair(NativeSignal a,NativeSignal b)
+    {
+        if(a.Kind!=b.Kind || a.Identity!=b.Identity)return false;
+        double gap=(b.Entered-a.Entered)*1000.0/Stopwatch.Frequency;
+        if(gap < -155 || gap>RedrawMs)return false;
         if(a.Window!=IntPtr.Zero && b.Window!=IntPtr.Zero && a.Window!=b.Window)return false;
-        if(a.Panel==null || b.Panel==null)return true;
-        return a.Panel.Name==b.Panel.Name && a.Panel.Case==b.Panel.Case &&
-            a.Panel.Component==b.Panel.Component && a.Panel.Selection==b.Panel.Selection &&
-            a.Panel.Options==b.Panel.Options;
+        if(a.Kind=="command")
+        {
+            // A single button may publish several UIA invocations. Only a
+            // WinEvent on the same control can absorb them, never another UIA.
+            if(a.Text!=b.Text)return false;
+            if(a.Window!=IntPtr.Zero && a.Window==b.Window)return true;
+            return a.Control==b.Control && (a.Control!="" || gap<=155);
+        }
+        if(a.Control!=b.Control)return false;
+        if(a.Panel==null || b.Panel==null)return gap<=155;
+        var x=a.Panel;
+        var y=b.Panel;
+        // While GEN is repainting it may only answer the title and case
+        // queries. Missing fields in that UIA snapshot are not new choices.
+        bool clear=cleared>=a.Entered && (cleared-b.Entered)*1000.0/Stopwatch.Frequency<=165;
+        if((y.Incomplete || y.Name=="") && !x.Incomplete && x.Name!="" && x.Case!="" && x.Component!="" &&
+            (y.Name=="" || x.Name==y.Name) && (y.Case=="" || x.Case==y.Case) &&
+            (y.Component=="" || x.Component==y.Component) &&
+            (y.Options=="" || !y.Options.Split('、').Except(x.Options.Split('、')).Any()) &&
+            (x.Selection==y.Selection || y.Selection=="选择集未读到" || (y.Selection=="" && clear)))
+            return true;
+        if(x.Name!=y.Name || x.Case!=y.Case || x.Component!=y.Component || x.Options!=y.Options)return false;
+        // A slow redraw also occurs with an empty, unchanged selection.
+        // Permit a late secondary only with an identified result context.
+        if(x.Selection==y.Selection)
+            return gap<=155 || (x.Name!="" && x.Case!="" && x.Component!="" &&
+                x.Selection!="选择集未读到" && GenControls.Result(x.Name));
+        return x.Name=="梁单元内力" && x.Case!="" && x.Component!="" &&
+            x.Selection.StartsWith("单元 ") && y.Selection=="" && gap>=0 &&
+            (gap<=155 || clear);
     }
     public void Receive(NativeSignal s)
     {
-        s.Paired=true;
         if(s.Source=="WinEvent")
         {
             primary.Add(s);
@@ -294,11 +317,12 @@ internal sealed class ApplyMerger
     }
     public void Flush()
     {
-        if(primary.Count>0)primary.RemoveAll(s=>EventNumber.Elapsed(s.Entered)>320);
+        if(primary.Count>0)primary.RemoveAll(s=>EventNumber.Elapsed(s.Entered)>RedrawMs+50);
         while(waiting.Count>0 && EventNumber.Elapsed(waiting[0].Entered)>165)
         {
             var s=waiting[0];waiting.RemoveAt(0);
-            deliver(s);
+            if(primary.Any(x=>Pair(x,s)))Interlocked.Increment(ref metrics.Duplicates);
+            else deliver(s);
             pending=waiting.Count;
         }
     }

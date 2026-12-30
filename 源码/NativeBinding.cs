@@ -193,7 +193,7 @@ internal sealed partial class ModelWatch
         {
             if(!enabled)return "本机监听未运行";
             var m=counters;
-            return (live==null?"等待本机绑定":"Win "+m.Win+"   UIA "+m.Uia+"   文件 "+m.Files) +
+            return (live==null?"等待本机绑定":"Win "+m.Win+"   UIA "+m.Uia+"   文件 "+m.Files+"   "+m.Mode) +
                 "    |    队列 "+(live==null?0:live.Pending)+"   丢弃 "+m.Dropped+
                 "   列表 P95 "+m.Display.Read().Split('/')[0].Trim()+"    |    V"+revision+"   分析 "+Fresh(latestAnalysis,staleAnalysis)+
                 "   验算 "+Fresh(latestDesign,staleDesign);

@@ -16,7 +16,7 @@ internal sealed class NativeSession : IDisposable
     private readonly GenWindow target;
     private readonly SignalBus bus;
     private readonly EventReducer reducer;
-    private readonly ApplyMerger join;
+    private readonly InvocationMerger join;
     private readonly PanelReader controls;
     private readonly Action<ApiCall> output;
     private readonly AutoResetEvent refresh = new AutoResetEvent(false);
@@ -49,7 +49,7 @@ internal sealed class NativeSession : IDisposable
     {
         target=binding;stats=metrics;output=sink;
         reducer=new EventReducer(stats,c=>{ if(!closing)output(c); });
-        join=new ApplyMerger(stats,reducer.Accept);
+        join=new InvocationMerger(stats,reducer.Accept);
         bus=new SignalBus(Consume,stats,8192,join.Flush);
         controls=new PanelReader(binding,stats,Push);
         callback=OnWin;
@@ -148,7 +148,8 @@ internal sealed class NativeSession : IDisposable
             if(!MonitorText.IsCommand(label))return;
             s.Text=label;s.Kind="command";
         }
-        if(s.Kind=="apply")join.Receive(s);
+        if(s.Kind=="selection")join.ObserveSelection(s);
+        if(s.Kind=="apply" || s.Kind=="command")join.Receive(s);
         else reducer.Accept(s);
     }
 
@@ -348,7 +349,13 @@ internal sealed class NativeSession : IDisposable
                 }
             }
             stats.Uia=subscribed.Count+"/4";
-            quit.WaitOne();
+            var mode=new GenMode(stats,Push);
+            while(!closing)
+            {
+                if(bound && Bound())mode.Poll(controls.Ribbon,target.Handle);
+                else mode.Observe(null);
+                if(quit.WaitOne(stats.Mode.StartsWith("模式")?900:120))break;
+            }
         }
         catch(Exception){Fail("UIA 通道中断");}
         finally

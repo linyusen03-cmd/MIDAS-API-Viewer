@@ -176,7 +176,7 @@ internal sealed partial class MonitorWindow : Form
 
     public MonitorWindow()
     {
-        Text = "MIDAS API 请求查看器  ·  V2.0";
+        Text = "MIDAS API 请求查看器  ·  V2.0.1";
         watch = new ModelWatch(ReadForWatch, GenWindow.Observe, DispatchUpdate);
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(1370, 810);

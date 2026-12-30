@@ -156,7 +156,7 @@ internal sealed partial class ReviewPackage
                 Section(zip,"03_API请求记录.md",Category("API 请求记录",c=>!c.IsObservation));
                 Section(zip,"04_人工修改记录.md",External());
                 Section(zip,"05_人工查看记录.md",Category("查看和控件操作记录",c=>c.IsView||c.Method=="操作"));
-                Section(zip,"06_结构分析记录.md",analysis+"\n\n"+Category("结构分析记录",c=>c.Method=="分析"||
+                Section(zip,"06_结构分析记录.md",analysis+"\n\n"+Category("结构分析记录",c=>c.Method=="分析"||Is(c,"mode")||
                     Endpoint(c,"/gen/doc/ANAL")||c.Method=="文件"&&(c.Path==".XOUT"||c.Path==".GAX1")));
                 Section(zip,"07_设计验算记录.md",steelStatus+"\n\n"+Category("设计验算记录",c=>c.Method=="验算"||
                     Endpoint(c,"/gen/post/STEELCODECHECK")||c.Method=="文件"&&(c.Path==".GDX1"||c.Path==".STL")));

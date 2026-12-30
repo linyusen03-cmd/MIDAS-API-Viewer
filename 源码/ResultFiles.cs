@@ -66,6 +66,9 @@ internal sealed class ResultFiles : IDisposable
             return;
         }
         settling.Remove(ext);
+        // A temporary file created and deleted during a rebuild is not a
+        // second invalidated result. Rearm only after a stable replacement.
+        removed.Remove(ext);
         ResultStamp old;
         if(last.TryGetValue(ext,out old)&&stamp.Hash==old.Hash&&stamp.ModifiedUtc==old.ModifiedUtc)return;
         last[ext]=stamp;
@@ -101,7 +104,6 @@ internal sealed class ResultFiles : IDisposable
                 }
                 else
                 {
-                    removed.Remove(ext);
                     settling[ext]=change.When;
                 }
             }

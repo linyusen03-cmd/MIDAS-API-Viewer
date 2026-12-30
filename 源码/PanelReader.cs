@@ -37,11 +37,30 @@ internal sealed class PanelReader
     private readonly Action<NativeSignal> send;
     private volatile Dictionary<int,IntPtr> lookup=new Dictionary<int,IntPtr>();
     private string lastPanel, lastSelection;
+    private int missingPanel;
+    // A timed-out title read is unknown. Only sustained absence of the
+    // control means that closing and reopening the same panel is possible.
+    internal void TrackPanel(string panel, bool present, bool baseline=false)
+    {
+        if(present)missingPanel=0;
+        if(String.IsNullOrEmpty(panel))
+        {
+            if(!present && ++missingPanel==2){lastPanel="";previous.Clear();}
+            return;
+        }
+        if(panel==lastPanel)return;
+        if(!baseline && (GenControls.Result(panel)||GenControls.Option(panel)))
+            send(new NativeSignal("原生面板","tab",panel,"4133"));
+        lastPanel=panel;
+        previous.Clear();
+    }
+    public IntPtr Ribbon { get; private set; }
     private readonly Dictionary<int,string> previous=new Dictionary<int,string>();
     private readonly Dictionary<int,string> messages=new Dictionary<int,string>();
     private bool initial=true;
     [DllImport("user32.dll")] internal static extern int GetDlgCtrlID(IntPtr hwnd);
     [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] internal static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr w,StringBuilder s,int n);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr w,StringBuilder s,int n);
@@ -129,6 +148,9 @@ internal sealed class PanelReader
             if(watch.ElapsedMilliseconds>85){result.Incomplete=true;break;}
             int id=entry.Key;
             if(Class(entry.Value)!="Button" || !IsWindowVisible(entry.Value) || GetDlgCtrlID(entry.Value)!=id)continue;
+            // Disabled checkboxes keep their previous value. A read-only load
+            // case, on the other hand, is still part of the result context.
+            if(!IsWindowEnabled(entry.Value))continue;
             int state=QueryInt(entry.Value,0xF0);
             if(state<0){result.Incomplete=true;break;}
             if(state!=1)continue;
@@ -159,8 +181,10 @@ internal sealed class PanelReader
     public void Refresh()
     {
         var map=new Dictionary<int,IntPtr>();
+        IntPtr ribbon=IntPtr.Zero;
         EnumChildWindows(target.Handle,delegate(IntPtr h,IntPtr p){
             int id=GetDlgCtrlID(h);
+            if(id==59398){ribbon=h;return true;}
             if(id==0 || id<0)return true;
             bool message=id==1024 || id==1536;
             if(!message&&!IsWindowVisible(h))return true;
@@ -169,18 +193,13 @@ internal sealed class PanelReader
             else if(cl=="ComboBox" || (cl=="Button" && id!=1024&&id!=1536))map[id]=h;
             return true;
         },IntPtr.Zero);
+        Ribbon=ribbon;
         lookup=map;
         metrics.Panel=map.ContainsKey(1536)?"就绪":"部分可用";
         ReadMessage(1024);
         ReadMessage(1536);
         var panel=MonitorText.Safe(Read(map,GenControls.Panel));
-        if(panel!=lastPanel)
-        {
-            if(!initial && panel!="" && (GenControls.Result(panel)||GenControls.Option(panel)))
-                send(new NativeSignal("原生面板","tab",panel,"4133"));
-            lastPanel=panel;
-            previous.Clear();
-        }
+        TrackPanel(panel,map.ContainsKey(GenControls.Panel),initial);
         foreach(int id in new[]{3894,4304,5084})
         {
             string value=MonitorText.Safe(Read(map,id)),old;

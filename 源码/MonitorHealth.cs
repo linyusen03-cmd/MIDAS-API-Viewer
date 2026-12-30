@@ -102,6 +102,9 @@ internal sealed partial class MonitorWindow
             "\r\n发生        "+(ev.SourceMs.HasValue?call.Time.ToString("HH:mm:ss.fff"):"未提供原始时钟")+
             "\r\n接收        "+ev.Received.ToString("HH:mm:ss.fff")+
             "\r\n处理        "+call.ProcessedAt.ToString("HH:mm:ss.fff");
+        int control;
+        if((ev.Kind=="command"||ev.Kind=="apply") && Int32.TryParse(ev.Control,out control) && control>0)
+            lines+="\r\n控件编号    "+control;
         if(ev.SourceMs.HasValue)lines+="\r\n通知延迟    "+ev.SourceMs.Value.ToString("0.0")+" ms";
         if(ev.CaptureMs.HasValue)lines+="\r\n控件采集    "+ev.CaptureMs.Value.ToString("0.0")+" ms";
         if(ev.SnapshotAge.HasValue)lines+="\r\n快照间隔    "+ev.SnapshotAge.Value.ToString("0.0")+" ms";

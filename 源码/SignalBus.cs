@@ -20,7 +20,6 @@ internal sealed class NativeSignal
     public PanelState Panel;
     public double? SnapshotAge;
     public int OptionsVersion;
-    public bool Paired;
     public string Identity;
     public DateTime Occurred { get { return Received.AddMilliseconds(-(SourceMs ?? 0)); } }
 
@@ -76,10 +75,10 @@ internal sealed class NativeMetrics
     public readonly Timings Enqueue = new Timings(), Arrive = new Timings(), Capture = new Timings(), Display = new Timings();
     public long Received, Processed, Dropped, Errors, Duplicates, Uncertain, Emitted, Timeouts;
     public int Peak;
-    public volatile string Win = "等待", Uia = "等待", Files = "等待", Panel = "等待";
+    public volatile string Win = "等待", Uia = "等待", Files = "等待", Panel = "等待", Mode = "等待读取";
     public string Summary(int depth)
     {
-        return "WinEvent " + Win + "  ·  UIA " + Uia + "  ·  控件 " + Panel + "  ·  文件 " + Files +
+        return "WinEvent " + Win + "  ·  UIA " + Uia + "  ·  控件 " + Panel + "  ·  文件 " + Files + "  ·  模式 " + Mode +
             "\r\n队列 " + depth + "  峰值 " + Peak + "  收到 " + Received + "  处理 " + Processed +
             "  合并重复通知 " + Duplicates + "  生成记录 " + Emitted +
             "\r\n丢弃 " + Dropped + "  异常 " + Errors + "  控件超时 " + Timeouts + "  未确认 " + Uncertain +

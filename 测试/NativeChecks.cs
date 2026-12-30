@@ -61,19 +61,20 @@ internal static class NativeChecks
         Assert(rows.Last().WatchIssue&&rows.Last().Status=="异常","failure is not success");
         feed.Read("1536","分析已取消");
         Assert(rows.Last().WatchIssue&&rows.Last().Response.Contains("取消"),"cancellation recognised");
+        var calls=new InvocationMerger(stats,reducer.Accept);
         for(int i=0;i<100;i++)
         {
             reducer.Accept(new NativeSignal("UIA","choice","sLCB"+i));
             foreach(var source in i%2==0?new[]{"WinEvent","UIA"}:new[]{"UIA","WinEvent"})
-                reducer.Accept(new NativeSignal(source,"apply","应用","3056"){Panel=new PanelState{Name="梁单元内力",Case="sLCB"+i,Component="My"}});
+                calls.Receive(new NativeSignal(source,"apply","应用","3056"){Panel=new PanelState{Name="梁单元内力",Case="sLCB"+i,Component="My"}});
         }
         Assert(rows.Count(r=>r.Native.Kind=="choice")==100 && rows.Count(r=>r.Native.Kind=="apply")==100 && stats.Duplicates>=100,"rapid selection / dual notifications paired per call");
         var vals=rows.Where(r=>r.Native.Kind=="apply").Select(r=>r.Native.Panel.Case);
         Assert(vals.SequenceEqual(Enumerable.Range(0,100).Select(i=>"sLCB"+i)),"100 distinct captured values");
-        reducer.Accept(new NativeSignal("WinEvent","apply","应用","3056"));
+        calls.Receive(new NativeSignal("WinEvent","apply","应用","3056"));
         Assert(rows.Last().WatchIssue,"unreadable application remains uncertain");
         var paired=new List<NativeSignal>();
-        var mux=new ApplyMerger(stats,paired.Add);
+        var mux=new InvocationMerger(stats,paired.Add);
         for(int i=0;i<100;i++)
         {
             if(i%2==0)mux.Receive(Signal("UIA","apply","应用"));
@@ -87,6 +88,91 @@ internal static class NativeChecks
         Thread.Sleep(190);mux.Flush();
         Assert(paired.Count==102 && mux.Pending==0,"preserve consecutive UIA-only invocations");
         Assert(MonitorText.Safe("MAPI-Key: test")==""&&MonitorText.Safe(@"C:\Users\private\data")=="","exclude arbitrary entry fields and tokens");
+    }
+    static void Redraw()
+    {
+        const string solve="ENTRY SOLUTION PHASE\r\nENTRY LOAD_BLOCK\r\nTOTAL NUMBER OF VALID DOFS IN MODEL : 192\r\nENTRY STATIC ANALYSIS\r\nMULTI-FRONTAL SOLUTION HAS BEEN COMPLETED.";
+        var rows=new List<ApiCall>();
+        var stats=new NativeMetrics();
+        var reducer=new EventReducer(stats,rows.Add);
+        var feed=new MessageFeed(reducer.Accept);
+        feed.Read("1536","");
+        reducer.Accept(Signal("WinEvent","analysis-start","progress"));
+        foreach(int n in new[]{1,25,51})
+            feed.Read("1536",solve+"\r\nDISPLACEMENT/FORCE/STRESS OUTPUT.\r\nELEM. : "+n+" OF 51");
+        Assert(rows.Count(x=>x.Native.Kind=="analysis-done")==1 && rows.All(x=>x.Path!="A2"),"GEN changing progress tail must not start A2 or A3");
+        feed.Read("1536","");
+        reducer.Accept(Signal("WinEvent","analysis-start","progress"));
+        feed.Read("1536",solve);
+        Assert(rows.Count(x=>x.Native.Kind=="analysis-done")==2 && rows.Last().Path=="A2","second progress window and fresh solve are preserved");
+
+        rows.Clear();
+        var buttons=new InvocationMerger(stats,reducer.Accept);
+        buttons.Receive(new NativeSignal("WinEvent","command","组合(all)","4314"){Window=(IntPtr)52});
+        buttons.Receive(new NativeSignal("UIA","command","组合(all)","4314"){Window=(IntPtr)52});
+        Thread.Sleep(377);
+        buttons.Receive(new NativeSignal("UIA","command","组合(all)","4314"){Window=(IntPtr)52});
+        buttons.Receive(new NativeSignal("WinEvent","command","组合(all)","4314"){Window=(IntPtr)52});
+        Assert(rows.Count==2 && buttons.Pending==0,"multiple UIA callbacks including a delayed one paired, second WinEvent retained");
+        buttons.Receive(new NativeSignal("UIA","command","组合(all)","4314"){Window=(IntPtr)53});
+        buttons.Receive(new NativeSignal("UIA","command","组合(all)","4314"){Window=(IntPtr)53});
+        Thread.Sleep(190);buttons.Flush();
+        Assert(rows.Count==4 && buttons.Pending==0,"independent UIA-only calls on another native button survive");
+        rows.Clear();
+        var panels=new List<NativeSignal>();
+        var reader=new PanelReader(new GenWindow(),stats,panels.Add);
+        reader.TrackPanel("梁单元内力",true);
+        reader.TrackPanel("",true);
+        reader.TrackPanel("",false);
+        reader.TrackPanel("梁单元内力",true);
+        Assert(panels.Count==1,"unavailable panel title does not imply another page switch");
+        reader.TrackPanel("",false);reader.TrackPanel("",false);
+        reader.TrackPanel("梁单元内力",true);
+        Assert(panels.Count==2 && MonitorText.IsCommand("镜像"),"panel reopen and mirror command recognised");
+        var mode=new GenMode(stats,reducer.Accept);
+        foreach(bool? value in new bool?[]{false,false,null,false,true,false,false,true,true,true,null,true,true,false,false})
+            mode.Observe(value);
+        Assert(rows.Count==2 && rows[0].Purpose.Contains("解锁") && rows[1].Purpose.Contains("锁定"),"no mode event on attach, transient state or modal window");
+
+        var paired=new List<NativeSignal>();
+        var mux=new InvocationMerger(stats,paired.Add);
+        Func<string,string,string,NativeSignal> hit=(source,selection,component)=>new NativeSignal(source,"apply","应用","3056"){
+            Window=(IntPtr)123,Panel=new PanelState{Name="梁单元内力",Case="ST: 恒荷载",Selection=selection,Component=component,Options="数值"}};
+        foreach(int lag in new[]{182,216})
+        {
+            mux.Receive(hit("WinEvent","单元 13to27","My"));
+            mux.ObserveSelection(Signal("GEN","selection",""));
+            Thread.Sleep(lag);
+            mux.Receive(hit("UIA","","My"));
+            mux.ObserveSelection(Signal("GEN","selection","单元 13to27"));
+        }
+        Assert(mux.Pending==0 && paired.Count==2 && paired.All(x=>x.Panel.Selection=="单元 13to27"),"182/216ms redraw preserves the selected beams once per invocation");
+        mux.Receive(hit("WinEvent","","My"));
+        mux.Receive(hit("WinEvent","","My"));
+        mux.Receive(hit("UIA","","My"));
+        mux.Receive(hit("UIA","","My"));
+        mux.Receive(hit("UIA","","Fz"));
+        Thread.Sleep(190);mux.Flush();
+        Assert(paired.Count==5 && paired.Last().Panel.Component=="Fz","two real primaries and a new secondary-only component survive");
+        Func<string,NativeSignal> design=source=>new NativeSignal(source,"apply","应用","3056"){
+            Window=(IntPtr)201,Panel=new PanelState{Name="钢构件设计结果",Case="全部荷载组合",Component="组合(all)",Options="等值线"}};
+        mux.Receive(design("WinEvent"));
+        Thread.Sleep(180);
+        mux.Receive(design("UIA"));
+        mux.Receive(design("WinEvent"));
+        mux.Receive(design("UIA"));
+        Assert(paired.Count==7 && mux.Pending==0,"late design UIA with unchanged selection does not duplicate either of two clicks");
+        var other=design("UIA");other.Panel.Options="等值线、数值";
+        mux.Receive(other);Thread.Sleep(190);mux.Flush();
+        Assert(paired.Count==8 && paired.Last()==other,"changed display options remain separate");
+        mux.Receive(hit("WinEvent","单元 13to27","My"));
+        mux.ObserveSelection(Signal("GEN","selection",""));
+        var partial=hit("UIA","","");partial.Panel.Incomplete=true;partial.Panel.Options="";
+        mux.Receive(partial);
+        Assert(mux.Pending==0 && paired.Count==9 && paired.Last().Panel.Component=="My","incomplete UIA after deselection retains the complete primary");
+        var distinct=hit("UIA","","Fz");distinct.Panel.Incomplete=true;
+        mux.Receive(distinct);Thread.Sleep(190);mux.Flush();
+        Assert(paired.Count==10 && paired.Last()==distinct,"incomplete secondary with contradicting component stays independent");
     }
     static void Data()
     {
@@ -133,6 +219,14 @@ internal static class NativeChecks
                     Assert(SpinWait.SpinUntil(()=>hits.Count==2,3500) &&
                         hits.First().File.Length==hits.Last().File.Length && hits.First().File.Hash!=hits.Last().File.Hash,
                         "same size new hash");
+                    File.Delete(temp);
+                    Assert(SpinWait.SpinUntil(()=>hits.Count==3,1500),"old result invalidated");
+                    File.WriteAllText(temp,"partial");
+                    Thread.Sleep(300);
+                    File.Delete(temp);
+                    File.WriteAllText(temp,"complete");
+                    Assert(SpinWait.SpinUntil(()=>hits.Count>=4 && hits.Last().Kind=="file",3000) &&
+                        hits.Count(s=>s.Kind=="lost")==1,"one invalidation until regenerated output is stable");
                 }
                 finally{
                     stop.Set();worker.Wait(1500);
@@ -239,7 +333,7 @@ internal static class NativeChecks
     public static int Main()
     {
         Console.OutputEncoding=new System.Text.UTF8Encoding(false);
-        try{Queue();Native();Data();Files();Attachments();SessionBoundaries();Console.WriteLine(n+" checks passed");return 0;}
+        try{Queue();Native();Redraw();Data();Files();Attachments();SessionBoundaries();Console.WriteLine(n+" checks passed");return 0;}
         catch(Exception e){Console.WriteLine("FAIL "+e);return 1;}
     }
 }
