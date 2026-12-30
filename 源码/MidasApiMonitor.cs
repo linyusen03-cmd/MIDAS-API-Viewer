@@ -31,6 +31,9 @@ internal static class Program
 internal sealed class ApiCall
 {
     public long EventId = EventNumber.Next();
+    public long Sequence;
+    public string Binding;
+    public bool EvidenceOnly;
     public DateTime Time = DateTime.Now;
     public NativeSignal Native;
     public int Revision;
@@ -180,8 +183,8 @@ internal sealed partial class MonitorWindow : Form
 
     public MonitorWindow()
     {
-        Text = "MIDAS API 请求查看器  ·  V2.0.3";
-        watch = new ModelWatch(ReadForWatch, GenWindow.Observe, DispatchUpdate);
+        Text = "MIDAS API 请求查看器  ·  V2.1.0";
+        watch = new ModelWatch(ReadForWatch, GenWindow.Observe, DispatchUpdate, ReviewMgt);
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(1370, 810);
         MinimumSize = new Size(1020, 540);
@@ -599,7 +602,11 @@ internal sealed partial class MonitorWindow : Form
             listener.Prefixes.Add(LocalAddress);
             listener.Start();
             listenerStatus.Text = "● 正在监听  " + LocalAddress + "gen/";
+            OpenReadApi();
             Task.Run((Func<Task>)Listen);
+            var flags=Environment.GetCommandLineArgs().Skip(1).ToArray();
+            if ((flags.Contains("--watch") || flags.Contains("--deep")) && !watch.Enabled)ToggleMonitoring();
+            if(flags.Contains("--deep"))watch.Sweep();
         }
         catch (HttpListenerException error)
         {
@@ -647,7 +654,12 @@ internal sealed partial class MonitorWindow : Form
         try
         {
             using (context.Response)
-                await Forward(context);
+            {
+                string path=context.Request.Url.AbsolutePath;
+                if (path.StartsWith("/viewer/",StringComparison.OrdinalIgnoreCase))
+                    await ReadApi(context);
+                else await Forward(context);
+            }
         }
         catch (HttpListenerException)
         {
@@ -751,6 +763,7 @@ internal sealed partial class MonitorWindow : Form
 
         Publish(() =>
         {
+            call.Sequence = ++changeSequence;
             call.Completed = DateTime.Now;
             call.StatusCode = status;
             call.Status = status.ToString();
@@ -1077,6 +1090,7 @@ internal sealed partial class MonitorWindow : Form
     {
         int pos=0;
         while(pos<allCalls.Count && allCalls[pos].Time>call.Time) pos++;
+        call.Sequence = ++changeSequence;
         allCalls.Insert(pos,call);
         if (MatchesFilter(call))
             InsertVisibleCall(call, pos==0?0:allCalls.Take(pos).Count(MatchesFilter));
@@ -1140,6 +1154,7 @@ internal sealed partial class MonitorWindow : Form
     // Presentation only. Both exporters still use the unfiltered history of their own scope.
     private static bool IsKeyEvent(ApiCall call)
     {
+        if (call.EvidenceOnly && !call.WatchIssue) return false;
         if (call.IsChange || call.StatusCode >= 400) return true;
         if (!call.IsObservation)
             return call.WatchIssue || !String.Equals(call.Method, "GET", StringComparison.OrdinalIgnoreCase);
@@ -1259,6 +1274,7 @@ internal sealed partial class MonitorWindow : Form
         snapshot = null;
         coverage.Enabled = false;
         allCalls.Clear();
+        readSession=Guid.NewGuid().ToString("N");changeSequence=0;
         insertingCall = true;
         try
         {

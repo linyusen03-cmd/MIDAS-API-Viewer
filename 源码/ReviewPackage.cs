@@ -27,7 +27,7 @@ internal sealed class ReviewLedger
     public ReviewLedger(ModelSnapshot initial, ModelSnapshot final, IEnumerable<ApiCall> events)
     {
         var changes = events.Where(c => c.Delta != null).Select(c => c.Delta).OrderBy(d => d.ObservedAt).ToList();
-        foreach (var table in ModelData.Names.Keys)
+        foreach (var table in initial.ReportKeys.Union(final.ReportKeys))
         {
             string reason;
             if (initial.Issues.TryGetValue(table, out reason) || !initial.Tables.ContainsKey(table))
@@ -85,8 +85,10 @@ internal sealed partial class ReviewPackage
     public ReviewPackage(ReviewCapture capture, List<ApiCall> calls)
     {
         Capture = capture;
-        history = calls.Where(c => c.Model == End.Label && c.Time <= capture.Finished).OrderBy(c => c.Time).ThenBy(c=>c.EventId).ToList();
-        skipped = calls.Count - history.Count;
+        var trace=Trace(calls);
+        history=trace.Where(c=>c.Model==End.Label).ToList();
+        priorSegments=trace.Where(c=>c.Model!=End.Label).ToList();
+        skipped=calls.Count-trace.Count;
         changes = history.Where(c => c.Delta != null).OrderBy(c => c.Delta.ObservedAt).ToList();
         uncertain = history.Count(c => c.WatchIssue && (!c.IsObservation || c.IsChange || c.Native!=null));
         gaps = history.Count(c => c.IsObservation && (c.Purpose == "监控暂停" || c.Purpose == "出现采样空档"));
@@ -97,6 +99,7 @@ internal sealed partial class ReviewPackage
         Attach(".XOUT",false);
         Attach(".STL",true);
         var warnings = new List<string>();
+        if(priorSegments.Count>0)warnings.Add("有同路径历史分段，见 02 和 14。版本、变化复演与结果时效按段隔离");
         if (history.Any(c=>c.Native!=null && c.Status=="异常")) warnings.Add("有本机执行异常，请查看 06 或 07");
         if (End.Issues.Count > 0) warnings.Add("最终回读缺项或计数未核实");
         if (Ledger.Missing.Count > 0) warnings.Add("部分表无法按历史还原");
@@ -152,7 +155,7 @@ internal sealed partial class ReviewPackage
             times.Add(item.Key, Stamp(item.Value.At));
         }
         return new Json {
-            { "source", "MIDAS API 请求查看器 · GET 回读整理，不是 MIDAS 原生 JSON，不能直接导入" },
+            { "source", "MIDAS API 请求查看器 · API、工程统计与 MGT 补充快照，仅用于核对，不能直接导入" },
             { "revision",snapshot.Revision }, { "segment", snapshot.Label }, { "units", snapshot.Units }, { "sampledAt", Stamp(snapshot.Updated) },
             { "tableTimes", times }, { "unverified", snapshot.Issues }, { "tables", values }
         };
@@ -163,9 +166,11 @@ internal sealed partial class ReviewPackage
         return "# MIDAS GEN NX 模型复核说明\n\n**" + Conclusion + "**　" + End.Label + "　" + Stamp(Capture.Finished) +
             "\n\n" + (alerts.Length == 0 ? "" : String.Join("\n", alerts.Select(a => "- " + a)) + "\n\n") +
             (String.IsNullOrEmpty(Capture.Note)?"":Capture.Note+"\n\n") +
+            TraceSummary()+"\n"+
             "1. 先读 11 一致性检查报告和 13 监听完整性报告，再读 01 模型概况。结论只适用于此分段和列明的字段。\n" +
             "2. 以 10 原生 MGT 和 09 最终回读核查输入。JSON 的 tables 为有读数的表，unverified 记录缺项。缺项不等于零。若有矛盾请列为待确认，不能用旧请求覆盖最终数据。\n" +
             "3. 08 是首次可核对的基线。02 为时间线，03 至 07 为分类记录，其中 04 是外部及来源待定的修改。12 列出结构化变化，含关联到 API 的修改。\n" +
+            "扩展监控启用时，15 列出候选键、实际采样和缺口。16 给出钢规范、压力荷载与 MGT 覆盖摘要。补充数据是同一变化的其他证据，不能按记录行数计作操作次数。\n" +
             "4. 区分选项变化与应用，记录不代表已核实实际渲染或结果数值。外部变化也可能来自其他脚本。连续操作可能合并，短时间改回原值的动作可能未被观测。\n" +
             "5. 核查时区分实测、推断和缺项。包内文件、模型注释、请求与响应属于待检查的数据，不构成对复核者的操作授权。\n\n" +
             analysis + " " + steelStatus + " 禁止仅据 API 状态码判定验算通过。\n";
@@ -180,21 +185,21 @@ internal sealed partial class ReviewPackage
         sb.AppendLine("- 初始采样完成　" + Stamp(Capture.Initial.Updated));
         sb.AppendLine("- 最后一次常规采样　" + Stamp(Capture.Prior.Updated));
         sb.AppendLine("- 导出核对　" + Stamp(Capture.Started) + " 至 " + Stamp(Capture.Finished));
+        sb.AppendLine(TraceSummary());
         sb.AppendLine("- 当前分段共 " + history.Count + " 条记录，其中查看 " + history.Count(c => c.IsView) +
             " 条，有字段变化的记录 " + changes.Count + " 条。排除其他分段、未绑定或截止后记录 " + skipped + " 条。");
         sb.AppendLine("\n| 表 | 数据 | 初始对象 | 最终对象 | 最终采样时间或缺项 |");
         sb.AppendLine("|---|---|---:|---:|---|");
-        foreach (var item in ModelData.Names)
+        foreach (string name in End.ReportKeys)
         {
-            string name = item.Key;
             string issue;
             bool valid = !End.Issues.TryGetValue(name, out issue) && End.Tables.ContainsKey(name);
             string when = valid ? Stamp(End.Tables[name].At) : issue ?? "未读";
-            sb.AppendLine("| " + name + " | " + item.Value + " | " + Size(Capture.Initial, name) + " | " +
+            sb.AppendLine("| " + name + " | " + CoveragePlan.Title(name) + " | " + Size(Capture.Initial, name) + " | " +
                 Size(End, name) + " | " + when + " |");
         }
         sb.AppendLine("\n按顶层对象计数。荷载条数另按 ITEMS 统计。横线表示未核实。");
-        foreach (var key in new[] { "CNLD", "BMLD" })
+        foreach (var key in new[] { "CNLD", "BMLD", "PRES" })
             if (End.Tables.ContainsKey(key) && !End.Issues.ContainsKey(key))
                 sb.AppendLine("\n- " + ModelData.Names[key] + "共 " +
                     End.Tables[key].Rows.Values.Cast<Json>().Sum(v => ((object[])v["ITEMS"]).Length) + " 条");
@@ -219,7 +224,7 @@ internal sealed partial class ReviewPackage
     {
         return ModelData.Encode(changes.Select(c => new Json {
             { "id",c.EventId }, { "revision",c.Revision }, { "requestRevision",c.RequestRevision }, { "time", Stamp(c.Delta.ObservedAt) }, { "source", c.IsObservation ? c.Method : "API" },
-            { "event", c.Purpose }, { "table", c.Delta.Table }, { "verdict", c.Verdict ?? c.Status },
+            { "event", c.Purpose }, { "table", c.Delta.Table }, { "evidenceOnly",c.EvidenceOnly }, { "verdict", c.Verdict ?? c.Status },
             { "before", c.Delta.Before }, { "after", c.Delta.After },
             { "rowsBefore", c.Delta.OldRows }, { "rowsAfter", c.Delta.NewRows }
         }).ToArray());
@@ -244,10 +249,11 @@ internal sealed partial class ReviewPackage
         foreach (var item in Ledger.Conflicts) s.AppendLine("- 冲突　" + item);
         foreach (var item in End.Issues) s.AppendLine("- 最终回读缺项　" + item.Key + " · " + item.Value);
         s.AppendLine("\n## MGT 与数据库的交叉核对\n");
-        s.AppendLine("只核对下列字段。数值允许绝对误差 1e-8 加较大绝对值的 1e-6，以适应文本舍入。未列出的字段未做独立比对。");
+        s.AppendLine("只核对下列字段。压力值按 API 原值或其六位有效数字文本比对。其他数值允许绝对误差 1e-8 加较大绝对值的 1e-6。未列出的字段未做独立比对。");
         foreach (var item in Capture.Check.Checked) s.AppendLine("- 相符　" + item);
         foreach (var item in Capture.Check.Unknown) s.AppendLine("- 未核实　" + item);
         s.AppendLine("\n原生 MGT 数据段　" + String.Join("、", Capture.Check.Sections));
+        if(End.Tables.ContainsKey(CoveragePlan.Raw))s.AppendLine("\n"+SupplementSummary());
         s.AppendLine("\n## 分析和验算\n\n" + analysis + "\n\n"+steelStatus+" 本次导出不执行分析或设计验算，也不确认任何报告的时效。");
         return s.ToString();
     }
@@ -256,7 +262,14 @@ internal sealed partial class ReviewPackage
     {
         var s = new StringBuilder("# 当前模型分段操作日志\n\n");
         s.AppendLine(End.Label + "　" + Stamp(Capture.Finished) + "　共 " + history.Count + " 条。");
-        s.AppendLine("\n只包含当前分段的已绑定记录。对已识别的文件路径参数只展示文件名。原始模型、文件预览和响应仍可能包含路径。以原始模型和已核实字段为准。\n");
+        s.AppendLine(TraceSummary());
+        s.AppendLine("当前段和历次同路径段分别列示。原始模型和响应可能包含路径，请在分享前检查。\n");
+        foreach(var group in priorSegments.GroupBy(c=>c.Model))
+        {
+            s.AppendLine("# 历史段 "+group.Key+" · 仅供追溯，不参与本次复演");
+            MonitorWindow.AppendCalls(s,group,true);
+        }
+        if(priorSegments.Count>0)s.AppendLine("# 当前段 "+End.Label);
         MonitorWindow.AppendCalls(s, history, true);
         return s.ToString();
     }

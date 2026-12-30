@@ -273,6 +273,7 @@ internal static class NativeChecks
             string original=latest.Label;
             hidden=true;
             Assert(batch.WaitOne(1800)&&latest!=null&&latest.Label==original,"transient child title suspends without resetting");
+            Assert(SpinWait.SpinUntil(()=>any("出现采样空档"),8000) && !any("结束模型分段"),"long title loss flags a gap without discarding baseline");
             hidden=false;
             Assert(SpinWait.SpinUntil(()=>any("窗口身份恢复") && reads>=4,3000)&&!any("结束模型分段"),"title recovery with one segment");
             target=new GenWindow{Instance="one",File=@"C:\test\case",Dirty=true};
@@ -280,7 +281,7 @@ internal static class NativeChecks
             target=new GenWindow{Instance="one",File=@"C:\test\case",Dirty=false};
             Assert(SpinWait.SpinUntil(()=>any("标记消失"),1800)&&!any("结束模型分段"),"auto-save retained model");
             offline=true;watch.Sync();
-            Assert(SpinWait.SpinUntil(()=>any("采样空档"),3000),"database offline");
+            Assert(SpinWait.SpinUntil(()=>{lock(gate)return records.Count(x=>x.Purpose=="出现采样空档")>=2;},3000),"database offline");
             target=new GenWindow{Instance="one",File=@"C:\test\case",Dialog="编辑节点"};
             Assert(SpinWait.SpinUntil(()=>any("打开 · 编辑节点"),2000),"local view survives offline API");
             offline=false;empty=true;

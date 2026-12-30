@@ -20,6 +20,7 @@ internal sealed class ReviewCapture
     public int Stamp, ResultVersion;
     public string Integrity, BoundFile;
     public string Note = "";
+    public Dictionary<string,SegmentEvidence> Segments=new Dictionary<string,SegmentEvidence>();
     public bool BadHealth;
 }
 
@@ -28,10 +29,16 @@ internal sealed partial class ModelWatch
     private ModelSnapshot initial;
     private bool reviewing;
 
+    private sealed class BusyDuringReview : InvalidOperationException
+    {
+        public BusyDuringReview():base("核对期间 GEN NX 暂忙，已作废本轮读数。"){}
+    }
     private void CheckReview(int stamp, string key)
     {
         lock (gate)
         {
+            if(enabled && !suspended && active==0 && current!=null && current.Key==key &&
+                version==stamp+1 && version==lastBusyVersion)throw new BusyDuringReview();
             if (!enabled || suspended || active != 0 || version != stamp || current == null || current.Key != key ||
                 window == null || window.Busy)
                 throw new InvalidOperationException("核对期间出现写入、切换模型或编辑窗口，已作废本轮读数。");
@@ -50,7 +57,7 @@ internal sealed partial class ModelWatch
 
     private static void SameInstance(GenWindow window, string path, ModelSnapshot baseline)
     {
-        if (window.Busy || window.Instance + "|" + GenWindow.Stem(path).ToUpperInvariant() != baseline.Key)
+        if (window.Busy || window.Instance + "|" + (SegmentEvidence.Resolve(path)??GenWindow.Stem(path)).ToUpperInvariant() != baseline.Key)
             throw new InvalidOperationException("模型与当前分段不一致。");
     }
 
@@ -59,6 +66,24 @@ internal sealed partial class ModelWatch
     public async Task<ReviewCapture> CaptureAsync(Func<CancellationToken, Task<byte[]>> export,
         Action<string> progress, CancellationToken cancel)
     {
+        int binding;
+        lock(gate)binding=generation;
+        for(int attempt=0;;attempt++)
+        {
+            try{return await CaptureOnce(export,progress,cancel,binding);}
+            catch(BusyDuringReview)
+            {
+                // Discard the entire sample, never resubmit a model command.
+                if(attempt>=1)throw;
+                progress("GEN NX 暂忙，本次读数作废，重新核对…");
+            }
+            await Task.Delay(800,cancel);
+        }
+    }
+
+    private async Task<ReviewCapture> CaptureOnce(Func<CancellationToken,Task<byte[]>> export,
+        Action<string> progress,CancellationToken cancel,int binding)
+    {
         bool exclusive = false, complete = false;
         using (var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancel))
         {
@@ -66,7 +91,7 @@ internal sealed partial class ModelWatch
             int expected;
             lock (gate)
             {
-                if (reviewing || !enabled || current == null || initial == null)
+                if (generation!=binding || reviewing || !enabled || current == null || initial == null)
                     throw new InvalidOperationException("请开启监控，等待模型基线建立后再导出。");
                 expected = generation;
                 reviewing = true;
@@ -116,15 +141,18 @@ internal sealed partial class ModelWatch
                 check();
                 int index = 1;
                 progress("2/3  核对模型及单位…");
-                var scan = await ModelScan.Read(start, ModelData.Names.Keys.ToArray(), true,
+                Func<CancellationToken,Task<byte[]>> supplied=supplement==null?null:
+                    (Func<CancellationToken,Task<byte[]>>)(ct=>Task.FromResult(before));
+                var scan = await ModelScan.Read(start, ModelData.Names.Keys.Concat(writes.Select(w=>w.Table))
+                    .Where(x=>x!=null).Distinct().ToArray(), true,
                     async (route, ct) =>
                     {
                         check();
                         var value = await get(route, ct);
                         check();
                         return value;
-                    }, token, name => progress("2/3  回读 " + (++index) + "/" + ModelData.Names.Count +
-                        "  ·  " + ModelData.Names[name]));
+                    }, token, name => progress("2/3  回读 " + (++index) +
+                        "  ·  " + CoveragePlan.Title(name)),capture.Prior,supplied,true);
                 if (scan.Key != capture.Prior.Key) throw new InvalidOperationException("模型身份已变化。");
                 check();
                 progress("3/3  比对两次 MGT 及模型字段…");
@@ -161,6 +189,7 @@ internal sealed partial class ModelWatch
                     capture.Integrity=Details();
                     capture.BadHealth=counters.Dropped>0||counters.Errors>0||counters.Uncertain>0||counters.Timeouts>0;
                     capture.Final = current;
+                    capture.Segments=new Dictionary<string,SegmentEvidence>(verified);
                     capture.Finished = DateTime.Now;
                     complete = true;
                 }
@@ -189,6 +218,7 @@ internal sealed partial class ModelWatch
         {
             segment++;
             initial = result.View;
+            verified[result.View.Label]=new SegmentEvidence(scan.Instance,scan.Project);
             views = new ViewHistory();
         }
         Revise(result,scan);

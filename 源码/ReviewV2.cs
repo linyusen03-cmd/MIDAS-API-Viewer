@@ -44,7 +44,7 @@ internal sealed partial class ReviewPackage
             return steel?"记录到验算请求，尚未核实原生报告。":null;
         if(!Is(latest,prefix+"done"))return title+"已见执行线索或异常，没有配对的完成证据。";
         bool newer=history.Any(c=>c.Time>latest.Time &&
-            ((Is(c,"lost")&&(c.Path==".XOUT"||c.Path==".GAX1"||steel&&c.Path==".GDX1")) ||
+            ((Is(c,"lost")&&(c.Path==".XOUT"||c.Path==".GAX1"||c.Path==".GEIGX"||steel&&c.Path==".GDX1")) ||
             (steel&&Is(c,"analysis-start")) || c.Purpose=="监控暂停" || c.Purpose=="出现采样空档"));
         bool changed=changes.Any(c=>c.Delta.ObservedAt>=latest.Time);
         string msg=title+" "+latest.Path+" 于 "+Stamp(latest.Time)+" 观测到完成消息，关联最近观测版本 V"+latest.Revision+"。";
@@ -128,6 +128,7 @@ internal sealed partial class ReviewPackage
         sb.AppendLine("~~~\n\n统计范围为本次开启或清空以来的本地监听。接收延迟只使用可用的 WinEvent 原始时钟，列表延迟截至界面列表更新，未计显示器刷新。");
         sb.AppendLine("\n## 记录边界\n");
         sb.AppendLine("每个事件 ID 在进程内唯一，原始通知被过滤或合并后编号可以不连续。版本 V 随已核对的数据变化批次递增，无法证明相邻采样间没有其他操作。查看记录只反映观测到的选择和调用。");
+        sb.AppendLine(TraceSummary());
         sb.AppendLine("\n- 本段纳入 "+history.Count+" 条，排除其他分段及未绑定记录 "+skipped+" 条。");
         sb.AppendLine("- API "+history.Count(c=>!c.IsObservation)+" 条，查看 "+history.Count(c=>c.IsView)+" 条，数据变化 "+changes.Count+" 条。");
         sb.AppendLine("- 原生分析完成信号 "+history.Count(c=>Is(c,"analysis-done"))+" 次，验算完成信号 "+history.Count(c=>Is(c,"design-done"))+" 次。请求、文件与进度信号不另算执行次数。");
@@ -157,7 +158,7 @@ internal sealed partial class ReviewPackage
                 Section(zip,"04_人工修改记录.md",External());
                 Section(zip,"05_人工查看记录.md",Category("查看和控件操作记录",c=>c.IsView||c.Method=="操作"));
                 Section(zip,"06_结构分析记录.md",analysis+"\n\n"+Category("结构分析记录",c=>c.Method=="分析"||Is(c,"mode")||
-                    Endpoint(c,"/gen/doc/ANAL")||c.Method=="文件"&&(c.Path==".XOUT"||c.Path==".GAX1")));
+                    Endpoint(c,"/gen/doc/ANAL")||c.Method=="文件"&&(c.Path==".XOUT"||c.Path==".GAX1"||c.Path==".GEIGX")));
                 Section(zip,"07_设计验算记录.md",steelStatus+"\n\n"+Category("设计验算记录",c=>c.Method=="验算"||
                     Endpoint(c,"/gen/post/STEELCODECHECK")||c.Method=="文件"&&(c.Path==".GDX1"||c.Path==".STL")));
                 Add(zip,"08_初始模型.json",Utf8.GetBytes(ModelData.Encode(Data(Capture.Initial))));
@@ -166,6 +167,13 @@ internal sealed partial class ReviewPackage
                 Section(zip,"11_一致性检查报告.md",Report());
                 Add(zip,"12_变化明细.json",Utf8.GetBytes(DeltaJson()));
                 Section(zip,"13_监听完整性报告.md",Integrity());
+                if(End.Blocks.Count>0 || End.Probes.Count>0 || End.Issues.ContainsKey(CoveragePlan.Raw))
+                {
+                    Add(zip,"15_全量覆盖清单.json",Utf8.GetBytes(ModelData.Encode(End.Inventory())));
+                    Section(zip,"16_补充数据核对.md",SupplementSummary());
+                }
+                if(priorSegments.Count>0)
+                    Add(zip,"14_同工程历史分段.json",Utf8.GetBytes(ModelData.Encode(priorSegments.Select(c=>MonitorWindow.ReadItem(c,true)).ToArray())));
                 foreach(var entry in attachments)Add(zip,entry.Key,entry.Value);
             }
             return stream.ToArray();

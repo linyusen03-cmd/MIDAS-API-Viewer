@@ -20,7 +20,7 @@ internal sealed class WriteIntent
         Reset = new[] { "OPEN", "NEW", "CLOSE", "SAVEAS" }.Any(n => path == "/GEN/DOC/" + n);
         if (!parse || !path.StartsWith("/GEN/DB/", StringComparison.Ordinal)) return;
         string[] parts = path.Substring(8).Split('/');
-        if (!ModelData.Names.ContainsKey(parts[0])) return;
+        if (!CoveragePlan.IsDb(parts[0])) return;
         Table = parts[0];
         if (call.Method == "DELETE")
         {

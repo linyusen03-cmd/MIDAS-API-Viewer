@@ -22,6 +22,7 @@ internal sealed partial class MonitorWindow
         var more=WatchButton("监听详情",104);
         more.Dock=DockStyle.Right;
         more.Click+=(s,e)=> MessageBox.Show(this, watch.Pulse()+"\r\n\r\n"+watch.Details()+
+            "\r\n本机只读接口    "+(readToken==null?"未启动":"/viewer/v1/  ·  已启用")+
             "\r\n\r\nWinEvent 使用系统毫秒时钟，0 ms 可能低于计时分辨率。UIA 不提供发生时间。空白指标表示暂无样本。数据库回读耗时单列。"+
             "\r\n结果时效按观测顺序提示，未确认执行前后模型相同时需独立检查。","监听详情",MessageBoxButtons.OK,MessageBoxIcon.Information);
         strip.Controls.Add(channelStatus);
@@ -73,6 +74,7 @@ internal sealed partial class MonitorWindow
             {
                 int index=0;
                 while(index<allCalls.Count && allCalls[index].Time>c.Time)index++;
+                c.Sequence=++changeSequence;
                 allCalls.Insert(index,c);
                 c.DisplayMs=EventNumber.Elapsed(c.Native.Entered);
                 if(!MatchesFilter(c))continue;

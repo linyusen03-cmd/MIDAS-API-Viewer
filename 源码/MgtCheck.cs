@@ -8,7 +8,7 @@ using Json = System.Collections.Generic.Dictionary<string, object>;
 
 // Compare only documented layouts actually understood by this reader. Keep the
 // complete original file in the ZIP, including sections not represented by DB.
-internal sealed class MgtCheck
+internal sealed partial class MgtCheck
 {
     public readonly List<string> Checked = new List<string>();
     public readonly List<string> Unknown = new List<string>();
@@ -40,7 +40,7 @@ internal sealed class MgtCheck
                 {
                     section = line.Substring(1).Split(',', ' ', '\t')[0].ToUpperInvariant();
                     if (section == "ENDDATA") { end = true; break; }
-                    if (section == "USE-STLD") load = line.Substring(line.IndexOf(',') + 1).Trim();
+                    if (section == "USE-STLD") load = MgtSnapshot.Csv(line).Skip(1).FirstOrDefault()??"";
                     if (!blocks.ContainsKey(section))
                     {
                         blocks[section] = new List<Line>();
@@ -49,7 +49,7 @@ internal sealed class MgtCheck
                     continue;
                 }
                 if (section != "")
-                    blocks[section].Add(new Line { Case = load, Parts = line.Split(',').Select(f => f.Trim()).ToArray() });
+                    blocks[section].Add(new Line { Case = load, Parts = MgtSnapshot.Csv(line) });
             }
         }
         if (!end || !blocks.ContainsKey("VERSION") || !blocks.ContainsKey("UNIT") || blocks["UNIT"].Count != 1)
@@ -95,6 +95,7 @@ internal sealed class MgtCheck
         List<Line> lines;
         if (!blocks.TryGetValue(block, out lines)) lines = new List<Line>();
         if (frame.Rows.Count == 0 && lines.Count == 0) { Checked.Add(db + " 两侧均无记录"); return; }
+        if(db=="PRES" && lines.Count==0 && frame.Rows.Count>0)Require(false,"PRES 缺失压力数据段");
         if (lines.Count == 0 && db != "NODE" && db != "ELEM") { Unknown.Add(db + " 缺少可辨识的 MGT 段"); return; }
         try
         {
@@ -176,9 +177,12 @@ internal sealed class MgtCheck
                 Unsupported(ids.Add(name) && i + 1 < lines.Count);
                 var selected = rows.Values.Cast<Json>().Where(m => Convert.ToString(m["NAME"]) == name).ToArray();
                 Require(selected.Length == 1, db + "/" + name);
-                var parts = lines[++i].Parts;
+                var parts = new List<string>();
+                while(i+1<lines.Count && !lines[i+1].Parts[0].StartsWith("NAME="))
+                    parts.AddRange(lines[++i].Parts);
                 var terms = selected[0]["vCOMB"] as object[];
-                Unsupported(terms != null && parts.Length == terms.Length * 3);
+                Unsupported(terms != null && parts.Count%3==0);
+                Require(parts.Count==terms.Length*3,db+"/"+name+"/组合成分数量");
                 for (int k = 0; k < terms.Length; k++)
                 {
                     var term = (Json)terms[k];
@@ -248,15 +252,20 @@ internal sealed class MgtCheck
             Number(p[2], row["Y"], tag + "/Y");
             Number(p[3], row["Z"], tag + "/Z");
         });
-        m.ById("ELEM", "ELEMENT", "梁单元材料、截面、两端节点与角度", (row, p, tag) =>
+        m.ById("ELEM", "ELEMENT", "梁及板单元的材料、截面或板厚、节点及梁角度", (row, p, tag) =>
         {
-            Unsupported(p[1] == "BEAM");
+            Unsupported(p[1] == "BEAM" || p[1] == "PLATE");
             Equal(p[1], row["TYPE"], tag);
             Equal(p[2], row["MATL"], tag + "/材料");
             Equal(p[3], row["SECT"], tag + "/截面");
             Equal(p[4], ((object[])row["NODE"])[0], tag + "/I");
             Equal(p[5], ((object[])row["NODE"])[1], tag + "/J");
-            Number(p[6], row["ANGLE"], tag + "/角度");
+            if(p[1]=="BEAM")Number(p[6], row["ANGLE"], tag + "/角度");
+            else
+            {
+                Equal(p[6], ((object[])row["NODE"])[2], tag + "/K");
+                Equal(p[7], ((object[])row["NODE"])[3], tag + "/L");
+            }
         });
         m.ById("MATL", "MATERIAL", "钢材类别、名称、标准与牌号", (row, p, tag) =>
         {
@@ -326,6 +335,18 @@ internal sealed class MgtCheck
             Require(seen.Count==rows.Count,"结构组数量");
         });
         m.FrameReleases();
+        m.Pressure();
+        m.Spectrum();
+        foreach(var item in new[]{"CONC","SRC","FDN","STLCOMP","SEISMIC"})
+            if(scan.Tables.ContainsKey("LCOM-"+item))m.Combinations("LCOM-"+item,item);
+        m.ById("THIK","THICKNESS","数值板厚名称及面内、面外厚度",(row,p,tag)=>{
+            Unsupported(p[1]=="VALUE");
+            Equal(p[1],row["TYPE"],tag);
+            Equal(p[2],row["NAME"],tag);
+            Number(p[4],row["T_IN"],tag+"/面内");
+            if(p[3]=="NO") Number(p[5],row["T_OUT"],tag+"/面外");
+            else Unsupported(p[3]=="YES");
+        });
         m.Loads("BMLD", "BEAMLOAD", true);
         m.Loads("CNLD", "CONLOAD", false);
         m.Combinations("LCOM-STEEL", "STEEL");

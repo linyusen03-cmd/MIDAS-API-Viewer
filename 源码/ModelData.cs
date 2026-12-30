@@ -17,7 +17,8 @@ internal static class ModelData
         { "STLD", "静力工况" }, { "BODF", "自重" }, { "BMLD", "梁荷载" },
         { "CNLD", "节点荷载" }, { "LCOM-GEN", "一般组合" }, { "LCOM-STEEL", "钢设计组合" },
         { "DSTL", "钢设计规范" }, { "LENG", "无支撑长度" }, { "MEMB", "构件定义" },
-        { "STYP", "结构设置" }, { "ACTL", "分析控制" }
+        { "STYP", "结构设置" }, { "ACTL", "分析控制" },
+        { "PRES", "压力荷载" }, { "THIK", "板厚" }
     };
 
     // Only counters whose meaning matches the table are used. A silent response
@@ -28,7 +29,8 @@ internal static class ModelData
         { "CONS", "一般支承" }, { "FRLS", "释放梁单元约束" }, { "ELNK", "弹性连接" },
         { "NSPR", "节点弹性支承" }, { "STLD", "静力荷载工况" }, { "BODF", "自重" },
         { "BMLD", "梁单元荷载" }, { "CNLD", "节点荷载" }, { "LCOM-GEN", "荷载组合" },
-        { "LCOM-STEEL", "荷载组合(钢结构)" }, { "STYP", "结构类型" }, { "ACTL", "主控数据" }
+        { "LCOM-STEEL", "荷载组合(钢结构)" }, { "STYP", "结构类型" }, { "ACTL", "主控数据" },
+        { "PRES","压力荷载" }, { "THIK","板厚" }
     };
 
     public static IEnumerable<string> ExpandList(string raw)
@@ -119,7 +121,7 @@ internal static class ModelData
             else
             {
                 int count = rows.Count;
-                if (name == "BMLD" || name == "CNLD")
+                if (name == "BMLD" || name == "CNLD" || name=="PRES")
                 {
                     count = 0;
                     foreach (var row in rows.Values.Cast<Json>())
@@ -130,6 +132,11 @@ internal static class ModelData
                             problem = "荷载子项不完整";
                             return null;
                         }
+                        if(name=="PRES" && items.Cast<Json>().Any(x=>String.IsNullOrWhiteSpace(Get(x,"LCNAME") as string) ||
+                            String.IsNullOrWhiteSpace(Get(x,"DIRECTION") as string) ||
+                            !(Get(x,"FORCES") is object[]) || ((object[])x["FORCES"]).Length==0 ||
+                            !((object[])x["FORCES"]).All(Number)))
+                        {problem="压力荷载工况、方向或数值不完整";return null;}
                         count += items.Length;
                     }
                 }
@@ -231,7 +238,7 @@ internal sealed class Changes
         if (c=="") return null;
         var parts = new List<string>{c,Convert.ToString(ModelData.Get(row,"GROUP_NAME"))};
         if (detailed)
-            foreach(string name in new[]{"CMD","TYPE","DIRECTION","D","USE_PROJECTION","USE_ECCEN"})
+            foreach(string name in new[]{"CMD","TYPE","DIRECTION","D","USE_PROJECTION","USE_ECCEN","ELEM_TYPE","FACE_EDGE_TYPE","EDGE_FACE","VECTORS","OPT_PROJECTION"})
                 parts.Add(ModelData.Encode(ModelData.Get(row,name)));
         return String.Join("·",parts).TrimEnd('·');
     }
@@ -282,7 +289,7 @@ internal sealed class Changes
         var newList = b as object[];
         if (oldList != null && newList != null && path.EndsWith("/ITEMS", StringComparison.Ordinal))
         {
-            if ((path.StartsWith("BMLD/") || path.StartsWith("CNLD/")) && LoadDiff(path,oldList,newList)) return;
+            if ((path.StartsWith("BMLD/") || path.StartsWith("CNLD/") || path.StartsWith("PRES/")) && LoadDiff(path,oldList,newList)) return;
             left = IndexItems(oldList);
             right = IndexItems(newList);
             path += "[ID]";
@@ -304,6 +311,18 @@ internal sealed class Changes
             if (oldList.Select(Convert.ToString).OrderBy(v=>v).SequenceEqual(newList.Select(Convert.ToString).OrderBy(v=>v))) return;
             Before[path]=oldList; After[path]=newList; Fields++; return;
         }
+        if(oldList!=null && newList!=null && oldList.Length!=newList.Length && path.StartsWith("MGT-DATA/"))
+        {
+            // Retain the changed span rather than duplicating a large table in the grid.
+            // OldRows / NewRows still carry the complete block for replay.
+            int prefix=0,tail=0,cap=Math.Min(oldList.Length,newList.Length);
+            while(prefix<cap && Object.Equals(oldList[prefix],newList[prefix]))prefix++;
+            while(tail<cap-prefix && Object.Equals(oldList[oldList.Length-1-tail],newList[newList.Length-1-tail]))tail++;
+            string item=path+"["+prefix+"...]";
+            Before[item]=oldList.Skip(prefix).Take(oldList.Length-prefix-tail).ToArray();
+            After[item]=newList.Skip(prefix).Take(newList.Length-prefix-tail).ToArray();
+            Fields++;return;
+        }
         if (oldList != null && newList != null && oldList.Length == newList.Length)
         {
             for (int i = 0; i < oldList.Length; i++) Diff(path + "[" + i + "]", oldList[i], newList[i]);
@@ -316,7 +335,16 @@ internal sealed class Changes
 
     public string Summary(string table)
     {
-        string text = ModelData.Names[table] + " · ";
+        string text = CoveragePlan.Title(table) + " · ";
+        if(table==CoveragePlan.Steel)
+        {
+            var fields=Before.Keys.Union(After.Keys).Select(k=>k.Split('/').Last()).Distinct()
+                .Select(k=>k=="NetGrossAreaRatio"?"净毛比":k=="SafeLevel"?"结构安全等级原码":k);
+            return text+String.Join("、",fields.Take(8));
+        }
+        if(table==CoveragePlan.Raw||table==CoveragePlan.Counts)
+            return text+String.Join("、",Keys.Take(8))+(Keys.Count>8?" 等 "+Keys.Count+" 项":"");
+        if(table=="PRES")text+="涉及 "+Keys.Count+" 个单元 · ";
         if (Actions.Count == 1)
         {
             return text + Actions[0] + " 号" + (Edited == 1 ? "，" + Fields + " 个字段" : "");

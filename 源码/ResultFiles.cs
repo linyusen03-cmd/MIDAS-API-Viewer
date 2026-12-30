@@ -8,7 +8,7 @@ using System.Threading;
 
 internal sealed class ResultFiles : IDisposable
 {
-    private static readonly string[] Extensions = { ".mgbx",".mgb",".xout",".gax1",".gdx1",".stl" };
+    private static readonly string[] Extensions = { ".mgbx",".mgb",".xout",".gax1",".geigx",".gdx1",".stl" };
     private readonly string directory, stem;
     private readonly Action<NativeSignal> publish;
     private readonly NativeMetrics metrics;

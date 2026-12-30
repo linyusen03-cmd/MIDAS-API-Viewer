@@ -44,13 +44,7 @@ internal sealed partial class MonitorWindow
         watchStatus.ForeColor = Muted;
         toggleWatch.Click += (s, e) => ToggleMonitoring();
         syncWatch.Click += (s, e) => watch.Sync();
-        coverage.Click += (s, e) =>
-        {
-            if (snapshot != null)
-                MessageBox.Show(this, snapshot.Coverage() + Environment.NewLine + Environment.NewLine +
-                    "只列最近一次读取结果。没有有效响应的表不能判定为空。",
-                    "模型监控 · 覆盖范围", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        };
+        coverage.Click += (s,e)=>ShowCoverage();
         bar.Controls.Add(watchStatus);
         bar.Controls.Add(buttons);
         AddReviewButton(bar);
@@ -72,7 +66,7 @@ internal sealed partial class MonitorWindow
     private async Task<Json> ReadForWatch(string path, CancellationToken token)
     {
         if (path != "view/SELECT" && path != "db/PJCF" && path != "ope/PROJECTSTATUS" &&
-            !(path.StartsWith("db/", StringComparison.Ordinal) && ModelData.Names.ContainsKey(path.Substring(3))))
+            !(path.StartsWith("db/", StringComparison.Ordinal) && CoveragePlan.IsDb(path.Substring(3))))
             throw new InvalidOperationException("未收录的采样接口");
         var key = Registry.GetValue(RegistryPath, "Key", null) as string;
         if (String.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("未配置 GEN NX 连接密钥");
@@ -117,6 +111,7 @@ internal sealed partial class MonitorWindow
             var call = audit.Call;
             if (!allCalls.Contains(call)) continue;
             if(audit.Revision>0)call.Revision=audit.Revision;
+            call.Sequence = ++changeSequence;
             call.Verdict = audit.Verdict;
             call.Verification = audit.Detail;
             call.WatchIssue = audit.Warning;

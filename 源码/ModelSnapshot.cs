@@ -5,7 +5,7 @@ using System.Text;
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
 // Committed frames are immutable. A scoped read updates only the requested tables.
-internal sealed class ModelSnapshot
+internal sealed partial class ModelSnapshot
 {
     public readonly Dictionary<string, TableFrame> Tables = new Dictionary<string, TableFrame>();
     public readonly Dictionary<string, string> Issues = new Dictionary<string, string>();
@@ -18,7 +18,7 @@ internal sealed class ModelSnapshot
         get
         {
             int ok = Tables.Keys.Count(n => !Issues.ContainsKey(n));
-            return Label + "   ·   " + Units + "   ·   " + ok + "/" + ModelData.Names.Count +
+            return Label + "   ·   " + Units + "   ·   " + ok + "/" + ReportKeys.Count() +
                 " 表可用   ·   " + Updated.ToString("HH:mm:ss");
         }
     }
@@ -28,16 +28,18 @@ internal sealed class ModelSnapshot
         var lines = new StringBuilder();
         lines.AppendLine(Summary);
         lines.AppendLine("最近整轮采样  " + (LastRound == default(DateTime) ? "尚未完成" : LastRound.ToString("yyyy-MM-dd HH:mm:ss")));
-        foreach (string name in ModelData.Names.Keys)
+        foreach (string name in ReportKeys)
         {
             TableFrame frame;
             string issue;
             string info = Tables.TryGetValue(name, out frame)
                 ? frame.At.ToString("HH:mm:ss") + "  " + frame.Rows.Count + " 个对象" : "无有效数据";
             if (Issues.TryGetValue(name, out issue)) info = issue + "（" + info + "）";
-            lines.AppendLine(name + "  " + ModelData.Names[name] + "    " + info);
+            lines.AppendLine(name + "  " + CoveragePlan.Title(name) + "    " + info);
         }
         if (Issues.ContainsKey("PROJECTSTATUS")) lines.AppendLine(Issues["PROJECTSTATUS"]);
+        lines.AppendLine("MGT 数据段 "+Blocks.Count+" · 扩展探测 "+Probes.Count+" · 候选数据库键 "+CoveragePlan.Codes.Length);
+        lines.AppendLine("探测不代表回读成功。覆盖明细见只读接口 coverage 或复核包 15。");
         return lines.ToString().TrimEnd();
     }
 
@@ -106,6 +108,10 @@ internal sealed class WatchResult
         }
         foreach (var pair in scan.Issues) view.Issues[pair.Key] = pair.Value;
 
+        view.Rotation=scan.Rotation;
+        foreach(var p in scan.Probes)view.Probes[p.Key]=p.Value;
+        view.Blocks.AddRange(scan.Blocks);
+        foreach(var p in scan.ProjectCounts)view.ProjectCounts[p.Key]=p.Value;
         TableFrame elems;
         view.Tables.TryGetValue("ELEM", out elems);
         foreach (var pair in scan.Tables)
@@ -115,10 +121,37 @@ internal sealed class WatchResult
             if (previous != null && (!result.UnitsChanged || name == "UNIT")) previous.Tables.TryGetValue(name, out old);
             gaps.TryGetValue(name, out reason);
             var related = writes.Where(w => w.Table == name).ToList();
-            if (old == null && related.Count == 0) continue;
+            if (old == null && related.Count == 0)
+            {
+                if(previous!=null && !result.UnitsChanged && pair.Value.Rows.Count>0 &&
+                    !ModelData.Names.ContainsKey(name) && CoveragePlan.IsDb(name))
+                    result.Notices.Add(Notice(view.Label,"首次读到扩展表 "+name,
+                        CoveragePlan.Title(name)+" 共 "+pair.Value.Rows.Count+" 个对象。此前没有有效快照，不能据此判定为新增。",true));
+                continue;
+            }
             Attribution.Compare(name, old, pair.Value, elems == null || view.Issues.ContainsKey("ELEM") ? null : elems.Rows,
                 view.Label, name == "UNIT" && previous != null ? previous.Units + " → " + view.Units : view.Units,
                 reason, related, result.Notices, result.Audits);
+        }
+        var changed=new HashSet<string>(result.Notices.Where(x=>x.Delta!=null).Select(x=>x.Delta.Table)
+            .Concat(result.Audits.Where(x=>x.Delta!=null).Select(x=>x.Delta.Table)));
+        foreach(var c in result.Notices.Where(x=>x.Delta!=null))
+        {
+            string t=c.Delta.Table;
+            if(t==CoveragePlan.Raw || t==CoveragePlan.Counts || t==CoveragePlan.Steel)
+            {
+                c.Method=c.WatchIssue?"待定":"补充";
+                if(!c.WatchIssue && t==CoveragePlan.Raw)
+                    c.EvidenceOnly=c.Delta.Keys.All(section=>{
+                        string key;
+                        if(section=="DGN-STEEL")return changed.Contains(CoveragePlan.Steel);
+                        if(section=="LOADCOMB")return changed.Any(n=>n.StartsWith("LCOM-"));
+                        return CoveragePlan.Blocks.TryGetValue(section,out key)&&changed.Contains(key);
+                    });
+                if(!c.WatchIssue && t==CoveragePlan.Counts)
+                    c.EvidenceOnly=c.Delta.Keys.All(count=>CoveragePlan.Hints.Any(h=>h.Value==count&&changed.Contains(h.Key)));
+                c.Context= (t==CoveragePlan.Counts?"工程统计":"原生 MGT")+" · 快照证据，同一变化可能另有 API 记录。"+c.Context;
+            }
         }
         if (previous == null || result.UnitsChanged)
         {

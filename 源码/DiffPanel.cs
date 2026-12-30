@@ -144,7 +144,7 @@ internal sealed class DiffPanel : UserControl
     public void OpenExpanded()
     {
         if (delta == null) return;
-        var f = new Form { Text = ModelData.Names[delta.Table] + " · 差异对比   " + delta.ObservedAt.ToString("HH:mm:ss") +
+        var f = new Form { Text = CoveragePlan.Title(delta.Table) + " · 差异对比   " + delta.ObservedAt.ToString("HH:mm:ss") +
             "    双击行查看原始值", MinimumSize = new Size(550, 340), Size = new Size(1040, 650),
             Font = new Font("Microsoft YaHei UI", 9F), StartPosition = FormStartPosition.CenterParent };
         var view = new DiffPanel(false);

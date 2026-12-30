@@ -54,6 +54,7 @@ internal sealed partial class ModelWatch
         lock(gate)
         {
             if(!enabled || sender!=live || window==null || c.Native.Identity!=window.Instance)return;
+            c.Binding=sender.Identity;
             if(suspended)
             {
                 c.Model="身份待核";c.WatchIssue=true;
@@ -114,16 +115,18 @@ internal sealed partial class ModelWatch
             }
             if(c.Native.Kind=="lost")
             {
-                if(c.Native.Text==".GAX1"||c.Native.Text==".XOUT")staleAnalysis=true;
+                if(c.Native.Text==".GAX1"||c.Native.Text==".XOUT"||c.Native.Text==".GEIGX")staleAnalysis=staleDesign=true;
                 if(c.Native.Text==".GDX1"||c.Native.Text==".STL")staleDesign=true;
             }
-            if(c.Native.Kind=="command" && Regex.IsMatch(c.Native.Text,"确认|应用|适用|重做|撤销|撤消|更新|修改|删除|添加"))
+            if(c.Native.Kind=="command" && Regex.IsMatch(c.Native.Text,"确认|确定|应用|适用|重做|撤销|撤消|更新|修改|删除|添加"))
             {
                 var hints=GenWindow.Priority((c.Native.Context??"")+" "+window.Dialog);
-                if(hints.Length>0 || Regex.IsMatch(c.Native.Text,"重做|撤销|撤消"))
+                if(hints.Length>0 || Regex.IsMatch(c.Native.Text,"重做|撤销|撤消|确认|确定|更新|删除|添加"))
                 {
-                    if(hints.Length==0)full=true;
-                    else priority.UnionWith(hints);
+                    if(hints.Length>0)priority.UnionWith(hints);
+                    else if(Regex.IsMatch(c.Native.Text,"重做|撤销|撤消"))full=true;
+                    else if(supplement!=null)priority.Add("DSTL");
+                    if(current!=null && !reviewing)version++;
                     earliest=DateTime.UtcNow.AddMilliseconds(300);
                 }
             }

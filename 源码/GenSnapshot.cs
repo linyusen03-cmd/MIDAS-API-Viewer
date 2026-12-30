@@ -78,9 +78,14 @@ internal sealed partial class GenWindow
     {
         if (title.Contains("结构组") || title.Contains("结构群")) return new[] { "GRUP" };
         if (title.Contains("组合")) return new[] { "LCOM-GEN", "LCOM-STEEL" };
-        if (title.Contains("荷载")) return new[] { "STLD", "BMLD", "CNLD", "BODF" };
+        if (title.Contains("设计规范") || title.Contains("设计参数") || title.Contains("验算")) return new[] { "DSTL", "LENG", "MEMB" };
+        if (title.Contains("压力荷载")) return new[] { "PRES", "STLD" };
+        if (title.Contains("荷载")) return new[] { "STLD", "BMLD", "CNLD", "BODF", "PRES" };
         if (title.Contains("支承") || title.Contains("支座") || title.Contains("约束") || title.Contains("释放"))
             return new[] { "CONS", "FRLS" };
+        if (title.Contains("板厚")||title.Contains("厚度"))return new[]{"THIK","ELEM"};
+        if (title.Contains("反应谱"))return new[]{"SPFC","SPLC","EIGV"};
+        if (title.Contains("质量"))return new[]{"LTOM","NMAS"};
         if (title.Contains("截面") || title.Contains("材料")) return new[] { "SECT", "MATL", "ELEM" };
         if (title.Contains("节点")) return new[] { "NODE", "ELEM" };
         if (title.Contains("单元")) return new[] { "ELEM", "NODE" };
@@ -128,20 +133,28 @@ internal sealed partial class GenWindow
 
 internal sealed class ModelScan
 {
-    public string Key, Name;
-    public bool Full;
+    public string Key, Name, Project, Instance;
+    public int Rotation;
+    public readonly Dictionary<string,string> Probes=new Dictionary<string,string>();
+    public readonly List<string> Blocks=new List<string>();
+    public Dictionary<string,int> ProjectCounts=new Dictionary<string,int>();
+    public bool Full, Sweep;
     public readonly Dictionary<string, TableFrame> Tables = new Dictionary<string, TableFrame>();
     public readonly Dictionary<string, string> Issues = new Dictionary<string, string>();
     public DateTime End;
     public string Units { get { return ModelData.Units(Tables["UNIT"].Rows); } }
 
     public static async Task<ModelScan> Read(GenWindow window, string[] names, bool full,
-        Func<string, CancellationToken, Task<Json>> get, CancellationToken token, Action<string> progress)
+        Func<string, CancellationToken, Task<Json>> get, CancellationToken token, Action<string> progress,
+        ModelSnapshot previous=null,Func<CancellationToken,Task<byte[]>> supplement=null,bool reviewing=false,bool sweep=false)
     {
-        var result = new ModelScan { Full = full };
+        var result = new ModelScan { Full = full, Sweep=sweep };
         string path = window.CheckProject(await get("db/PJCF", token));
         result.Key = window.Instance + "|" + GenWindow.Stem(path).ToUpperInvariant();
         result.Name = Path.GetFileName(GenWindow.Stem(path));
+        result.Project=SegmentEvidence.Resolve(path);
+        if(result.Project!=null)result.Key=window.Instance+"|"+result.Project.ToUpperInvariant();
+        result.Instance=window.Instance;
         string issue;
         Json unit = ModelData.Table("UNIT", await get("db/UNIT", token), new Dictionary<string, int>(), out issue);
         if (unit == null) throw new InvalidOperationException("无法核对单位");
@@ -149,11 +162,65 @@ internal sealed class ModelScan
         var counts = ModelData.Counts(await get("ope/PROJECTSTATUS", token));
         if (counts.Count == 0) result.Issues["PROJECTSTATUS"] = "无法核实记录数";
 
+        var namesRequested=new HashSet<string>(names);
+        if(supplement!=null)
+        {
+            result.ProjectCounts=counts;
+            if(counts.Count>0)
+            {
+                var rows=new Json();
+                foreach(var kv in counts)rows[kv.Key]=new Json{{"count",kv.Value}};
+                result.Tables[CoveragePlan.Counts]=new TableFrame(rows,DateTime.Now);
+            }
+            else result.Issues[CoveragePlan.Counts]="项目统计缺失";
+            try
+            {
+                var data=await supplement(token);
+                MgtSnapshot.Parse(data).AddTo(result);
+            }
+            catch(Exception e)
+            {
+                token.ThrowIfCancellationRequested();
+                if(reviewing || e is OperationCanceledException)throw;
+                result.Issues[CoveragePlan.Raw]=result.Issues[CoveragePlan.Steel]="本轮未取得可核对的 MGT · "+e.GetType().Name;
+            }
+            names=CoveragePlan.Plan(result,previous,counts,names,reviewing).ToArray();
+        }
         foreach (var name in names)
         {
             if (name == "UNIT") continue;
             progress(name);
-            Json rows = ModelData.Table(name, await get("db/" + name, token), counts, out issue);
+            Json response;
+            try{response=await get("db/"+name,token);}
+            catch(InvalidOperationException ex)
+            {
+                if(ModelData.Names.ContainsKey(name)||!ex.Message.StartsWith("采样请求失败 HTTP 5"))throw;
+                response=null;
+            }
+            catch(OperationCanceledException)
+            {
+                if(token.IsCancellationRequested || ModelData.Names.ContainsKey(name))throw;
+                response=null;
+            }
+            Json rows = ModelData.Table(name,response,counts,out issue);
+            bool core=ModelData.Names.ContainsKey(name);
+            if(!core)
+            {
+                string counter;int count=-1;
+                bool counted=CoveragePlan.Hints.TryGetValue(name,out counter)&&counts.TryGetValue(counter,out count);
+                bool expected=counted && count>0;
+                if(expected && rows!=null && rows.Count==0){rows=null;issue="空表与工程统计不符";}
+                result.Probes[name]=DateTime.Now.ToString("o")+" · "+(issue??"已读取");
+                if(counted && count==0 && rows==null && response!=null && response.Count==1 &&
+                    ModelData.Get(response,"message") as string=="")
+                {
+                    // Preserve zero-count evidence without inventing API rows.
+                    result.Probes[name]=DateTime.Now.ToString("o")+" · 空消息，统计为零";
+                    if(previous!=null && previous.Tables.ContainsKey(name))rows=new Json();
+                }
+                if(rows==null && !expected && (previous==null || !previous.Tables.ContainsKey(name)) &&
+                    !namesRequested.Contains(name))continue;
+            }
             if (rows == null) result.Issues[name] = issue;
             else result.Tables[name] = new TableFrame(rows, DateTime.Now);
         }
@@ -161,7 +228,8 @@ internal sealed class ModelScan
         if (finalUnit == null || !WriteIntent.Contains(unit, finalUnit) || !WriteIntent.Contains(finalUnit, unit))
             throw new InvalidOperationException("采样过程中单位发生变化或无法复核");
         string endPath = window.CheckProject(await get("db/PJCF", token));
-        if (!String.Equals(path, endPath, StringComparison.OrdinalIgnoreCase))
+        if (!String.Equals(path, endPath, StringComparison.OrdinalIgnoreCase) ||
+            !String.Equals(result.Project,SegmentEvidence.Resolve(endPath),StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("采样过程中模型已切换");
         result.End = DateTime.Now;
         return result;
