@@ -82,7 +82,7 @@ internal sealed partial class MonitorWindow
                 MessageBox.Show(this, package.Conclusion + "\n\n" +
                     "日志还原相符 " + report.Matched.Count + " 张表，未核实 " + report.Missing.Count +
                     " 张，冲突 " + report.Conflicts.Count + " 张。\n" +
-                    (zip ? "请先阅读 07 一致性检查报告。" : "核对结果已附在日志开头。") +
+                    (zip ? "请先阅读 11 一致性检查报告和 13 监听完整性报告。" : "核对结果已附在日志开头。") +
                     "\n文件包含工程数据，分享前请检查。\n\n" + dest, "导出完成", MessageBoxButtons.OK,
                     package.HasAlerts ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
             }
@@ -122,6 +122,7 @@ internal sealed partial class MonitorWindow
         var capture = await Task.Run(() => watch.CaptureAsync(ReviewMgt, progress, token), token);
         if (closing) throw new OperationCanceledException();
         ApplyWatch(capture.Update);
+        FlushNative();
         watch.VerifyCutoff(capture);
         var frozen = allCalls.Select(c => c.Freeze()).Reverse().ToList();
         progress("整理日志、核对变化并生成文件…");

@@ -155,8 +155,8 @@ internal sealed partial class ModelWatch
     private void PostViews(List<ApiCall> items)
     {
         if (items.Count == 0) return;
-        publish(new WatchUpdate { Session = session, View = current, Notices = items, Status = lastStatus,
-            Warning = current.Issues.Count > 0 || offline });
+        publish(new WatchUpdate { Session = session, View = current, Notices = items, Status = lastStatus ?? NormalStatus,
+            Warning = current==null || current.Issues.Count > 0 || offline });
     }
 
     private async Task ReadSelectionIfNeeded(CancellationToken token)

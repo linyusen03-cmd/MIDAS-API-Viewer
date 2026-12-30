@@ -287,12 +287,8 @@ internal sealed class MgtCheck
             var seen = new HashSet<string>();
             foreach (var line in lines)
             {
-                string[] range = line.Parts[0].Split(new[] { "to" }, StringSplitOptions.None);
-                int first = Int32.Parse(range[0]), last = Int32.Parse(range.Last());
-                Unsupported(range.Length <= 2 && first > 0 && last >= first && last < Int32.MaxValue);
-                for (int n = first; n <= last; n++)
+                foreach (string id in ModelData.ExpandList(line.Parts[0]))
                 {
-                    string id = n.ToString();
                     var items = (object[])Row(rows, id, "CONS")["ITEMS"];
                     Unsupported(seen.Add(id) && items.Length == 1);
                     Equal(line.Parts[1], ((Json)items[0])["CONSTRAINT"], "CONS/" + id);
@@ -309,6 +305,25 @@ internal sealed class MgtCheck
                 Unsupported(selected.Length == 1);
                 for (int a = 0; a < 3; a++) Number(l.Parts[a], ((object[])selected[0]["FV"])[a], "自重");
             }
+        });
+        m.Match("GRUP","GROUP","组名、节点和单元集合",(rows,lines)=>
+        {
+            var seen=new HashSet<string>();
+            foreach(var line in lines)
+            {
+                var p=line.Parts;
+                Unsupported(p.Length>=3 && seen.Add(p[0]));
+                var groups=rows.Values.Cast<Json>().Where(row=>Convert.ToString(ModelData.Get(row,"NAME"))==p[0]).ToArray();
+                Require(groups.Length==1,"GRUP / "+p[0]);
+                for(int col=1;col<=2;col++)
+                {
+                    string key=col==1?"N_LIST":"E_LIST";
+                    var members=ModelData.Get(groups[0],key) as object[] ?? new object[0];
+                    var ids=new HashSet<string>(ModelData.ExpandList(p[col]));
+                    Require(ids.SetEquals(members.Select(Convert.ToString)),p[0]+" / "+key);
+                }
+            }
+            Require(seen.Count==rows.Count,"结构组数量");
         });
         m.FrameReleases();
         m.Loads("BMLD", "BEAMLOAD", true);

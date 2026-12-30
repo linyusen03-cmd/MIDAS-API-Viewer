@@ -28,11 +28,12 @@ internal sealed partial class ModelWatch : IDisposable
     private readonly HashSet<string> priority = new HashSet<string>();
     private readonly Dictionary<string, string> gaps = new Dictionary<string, string>();
     private int active, version, generation, segment, session;
-    private bool enabled, started, offline, full;
+    private bool enabled, started, offline, full, pathMissing;
     private DateTime nextFull, earliest;
     private GenWindow window;
     private ModelSnapshot current;
     private string lastStatus;
+    private string NormalStatus { get { return current==null ? "等候模型基线" : "监控中   ·   "+current.Summary; } }
     private string Label { get { return current == null ? "模型监控" : current.Label; } }
 
     public ModelWatch(Func<string, CancellationToken, Task<Json>> get, Func<GenWindow> observe,
@@ -69,6 +70,8 @@ internal sealed partial class ModelWatch : IDisposable
     // Close pending links before crossing a model or pause boundary.
     private List<AuditResult> BreakLinks(string reason)
     {
+        CloseNative();
+        pathMissing=false;
         version++;
         generation++;
         var results = pending.Select(w => Unverified(w, reason)).ToList();
@@ -122,6 +125,8 @@ internal sealed partial class ModelWatch : IDisposable
         lock (gate)
         {
             session++;
+            ResetVersion();
+            counters=new NativeMetrics();notifiedLoss=0;
             initial = current = null;
             BreakLinks("清空");
             gaps.Clear();
@@ -132,7 +137,7 @@ internal sealed partial class ModelWatch : IDisposable
 
     public void Dispose()
     {
-        lock (gate) { enabled = false; version++; }
+        lock (gate) { enabled = false; version++; CloseNative(); }
         lifetime.Cancel();
     }
 
@@ -141,7 +146,7 @@ internal sealed partial class ModelWatch : IDisposable
         var write = WriteIntent.Begin(call, path, Enabled);
         lock (gate)
         {
-            if (enabled && current != null) call.Model = current.Label;
+            if (enabled && !suspended) {call.Model = Scope;call.Revision=revision;if(current!=null)call.RequestRevision=revision;}
             if (write == null) return null;
             version++;
             active++;
@@ -174,6 +179,13 @@ internal sealed partial class ModelWatch : IDisposable
                 ResetModel("打开、新建、关闭或另存命令触发模型重新绑定");
                 Send("等待核对新模型…", true, null, new List<AuditResult> { Unverified(write, "模型分段边界") });
             }
+            else if (write.Table == null && (write.Call.Path.Split('?')[0].TrimEnd('/').Equals("/gen/doc/ANAL",StringComparison.OrdinalIgnoreCase)
+                ||write.Call.Path.IndexOf("STEELCODECHECK",StringComparison.OrdinalIgnoreCase)>=0))
+            {
+                full=true;
+                Send("将核对分析或设计输出",false,null,new List<AuditResult> {
+                    new AuditResult { Call=write.Call,Verdict="待查输出",Detail="请求响应不能单独确认完成，请核对原生消息和结果文件。" }});
+            }
             else if (write.Table == null)
             {
                 const string why = "该操作没有可逐项关联的目标表，区间变化需确认来源";
@@ -196,6 +208,7 @@ internal sealed partial class ModelWatch : IDisposable
     {
         var notice = current == null ? null : WatchResult.Notice(Label, "结束模型分段", reason, true);
         initial = current = null;
+        ResetVersion();
         gaps.Clear();
         Send(reason, true, notice, BreakLinks(reason));
     }
@@ -212,12 +225,25 @@ internal sealed partial class ModelWatch : IDisposable
                     lock (gate)
                     {
                         if (!enabled) continue;
+                        bool resumed=suspended;
+                        suspended=false;
+                        if(resumed)
+                        {
+                            full=true;earliest=DateTime.MinValue;
+                            if(window!=null && window.Instance==now.Instance)
+                                Send("标题恢复，复核当前分段",true,WatchResult.Notice(Label,"窗口身份恢复","已检出同一窗口和路径，待数据库交叉确认。",true));
+                        }
                         if (window != null && window.Instance != now.Instance)
                             ResetModel("当前模型已切换，正在重新绑定");
                         else if (window != null)
                         {
                             bool closingDialog = window.Dialog.Length > 0 && window.Dialog != now.Dialog;
                             bool dirty = !window.Dirty && now.Dirty;
+                            if (window.Dirty!=now.Dirty && current!=null)
+                            {
+                                string msg=now.Dirty?"出现未保存标记":"未保存标记消失";
+                                Send(lastStatus??NormalStatus,false,WatchResult.Notice(Label,msg,"保存或撤销均可能改变标记，保留当前分段。",false));
+                            }
                             if (closingDialog || dirty)
                             {
                                 version++;
@@ -235,7 +261,14 @@ internal sealed partial class ModelWatch : IDisposable
                         else if (window != null && window.Busy && !now.Busy && priority.Count == 0)
                             full = true;
                         window = now;
-                        if (current != null && !offline) PostViews(views.Observe(now, Label));
+                        BindNative(now);
+                        if(current!=null && (live==null || counters.Win=="已停止" || counters.Win=="0/7"))
+                            PostViews(views.Observe(now, Label));
+                        if(counters.Dropped>notifiedLoss)
+                        {
+                            notifiedLoss=counters.Dropped;
+                            Send("原生事件队列已满",true,WatchResult.Notice(Label,"事件丢失","队列丢弃 "+notifiedLoss+" 条，历史可能不完整。",true));
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -245,20 +278,31 @@ internal sealed partial class ModelWatch : IDisposable
                         if (enabled)
                         {
                             string message = ex is InvalidOperationException ? ex.Message : "无法确认 GEN NX 窗口";
-                            if (window != null) ResetModel(message);
-                            else Send(message, true);
-                            window = null;
+                            if (window != null)
+                            {
+                                if(!suspended)
+                                {
+                                    suspended=true;lostAt=DateTime.UtcNow;version++;
+                                    Send("暂挂身份核对，保留原分段",true);
+                                }
+                                if((DateTime.UtcNow-lostAt).TotalSeconds>=6)
+                                {
+                                    ResetModel(message);
+                                    window=null;
+                                }
+                            }
+                            else Send(message,true);
                         }
                     }
                 }
             }
-            await Task.Delay(850, token);
+            await Task.Delay(350, token);
         }
     }
 
     private bool Valid(int stamp)
     {
-        return !reviewing && enabled && active == 0 && version == stamp && window != null && !window.Busy;
+        return !suspended && !reviewing && enabled && active == 0 && version == stamp && window != null && !window.Busy;
     }
 
     private async Task ScanLoop(CancellationToken token)
@@ -312,8 +356,18 @@ internal sealed partial class ModelWatch : IDisposable
                     }
                 });
                 var last = observe();
-                if (last.Instance != target.Instance || last.Busy || last.Dirty != target.Dirty)
-                    throw new InvalidOperationException("采样结束时无法确认原窗口");
+                if (last.Instance != target.Instance)
+                    throw new InvalidOperationException("采样结束时模型已变化");
+                if (last.Busy || last.Dirty != target.Dirty)
+                {
+                    lock(gate) if(Valid(stamp))
+                    {
+                        full=true;
+                        earliest=DateTime.UtcNow.AddMilliseconds(320);
+                        Send("保存状态或对话框有变，重新读取当前分段",false);
+                    }
+                    continue;
+                }
                 var result = WatchResult.Merge(baseline, scan, segment + 1, writes, missing);
                 lock (gate)
                 {
@@ -326,8 +380,19 @@ internal sealed partial class ModelWatch : IDisposable
                 lock (gate)
                 {
                     if (!Valid(stamp)) continue;
+                    if (ex is InvalidOperationException && ex.Message.Contains("PJCF 没有"))
+                    {
+                        earliest=DateTime.UtcNow.AddSeconds(8);full=true;
+                        const string hint="项目资料暂缺路径。保留本机监听，暂停数据库归属。核对保存状态后可手动重新打开同一文件。";
+                        Gap("项目路径核对中断");
+                        Send(hint,true,pathMissing?null:WatchResult.Notice(Label,"等候路径确认",hint,true));
+                        pathMissing=true;
+                        offline=true;
+                        continue;
+                    }
                     string message = ex is InvalidOperationException ? ex.Message :
                         ex is OperationCanceledException ? "采样超时" : "读取中断（" + ex.GetType().Name + "）";
+                    pathMissing=false;
                     string text = message + "，稍后重试";
                     Gap("采样中断，操作来源待确认");
                     var notice = offline ? null : WatchResult.Notice(Label, "出现采样空档", message, true);

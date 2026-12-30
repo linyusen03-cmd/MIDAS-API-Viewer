@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
@@ -10,7 +11,7 @@ internal static class ModelData
 {
     public static readonly Dictionary<string, string> Names = new Dictionary<string, string>
     {
-        { "UNIT", "单位" }, { "NODE", "节点" }, { "ELEM", "单元" },
+        { "UNIT", "单位" }, { "GRUP", "结构组" }, { "NODE", "节点" }, { "ELEM", "单元" },
         { "MATL", "材料" }, { "SECT", "截面" }, { "CONS", "一般支承" },
         { "FRLS", "梁端释放" }, { "ELNK", "弹性连接" }, { "NSPR", "节点弹性支承" },
         { "STLD", "静力工况" }, { "BODF", "自重" }, { "BMLD", "梁荷载" },
@@ -23,12 +24,33 @@ internal static class ModelData
     // for an unmapped table cannot establish that the last row was deleted.
     private static readonly Dictionary<string, string> Counters = new Dictionary<string, string>
     {
-        { "NODE", "节点" }, { "ELEM", "单元" }, { "MATL", "材料" }, { "SECT", "截面" },
+        { "GRUP", "组" }, { "NODE", "节点" }, { "ELEM", "单元" }, { "MATL", "材料" }, { "SECT", "截面" },
         { "CONS", "一般支承" }, { "FRLS", "释放梁单元约束" }, { "ELNK", "弹性连接" },
         { "NSPR", "节点弹性支承" }, { "STLD", "静力荷载工况" }, { "BODF", "自重" },
         { "BMLD", "梁单元荷载" }, { "CNLD", "节点荷载" }, { "LCOM-GEN", "荷载组合" },
         { "LCOM-STEEL", "荷载组合(钢结构)" }, { "STYP", "结构类型" }, { "ACTL", "主控数据" }
     };
+
+    public static IEnumerable<string> ExpandList(string raw)
+    {
+        if (String.IsNullOrWhiteSpace(raw)) yield break;
+        var tokens = Regex.Split(Regex.Replace(raw.Trim(), @"\s*(to|by)\s*", "$1", RegexOptions.IgnoreCase), @"\s+");
+        int total = 0;
+        foreach (string token in tokens)
+        {
+            var m = Regex.Match(token, @"^(\d+)(?:to(\d+)(?:by(\d+))?)?$", RegexOptions.IgnoreCase);
+            int first, last, step;
+            if (!m.Success || !Int32.TryParse(m.Groups[1].Value, out first) || first < 1 ||
+                !Int32.TryParse(m.Groups[2].Success ? m.Groups[2].Value : m.Groups[1].Value, out last) ||
+                !Int32.TryParse(m.Groups[3].Success ? m.Groups[3].Value : "1", out step) || last < first || step < 1)
+                throw new FormatException("对象编号格式未识别");
+            for (long value = first; value <= last; value += step)
+            {
+                if (++total > 2000000) throw new FormatException("范围过大");
+                yield return value.ToString(CultureInfo.InvariantCulture);
+            }
+        }
+    }
 
     public static string Encode(object value)
     {
@@ -203,6 +225,54 @@ internal sealed class Changes
         return map;
     }
 
+    private static string LoadKey(Json row, bool detailed)
+    {
+        string c = Convert.ToString(ModelData.Get(row,"LCNAME"));
+        if (c=="") return null;
+        var parts = new List<string>{c,Convert.ToString(ModelData.Get(row,"GROUP_NAME"))};
+        if (detailed)
+            foreach(string name in new[]{"CMD","TYPE","DIRECTION","D","USE_PROJECTION","USE_ECCEN"})
+                parts.Add(ModelData.Encode(ModelData.Get(row,name)));
+        return String.Join("·",parts).TrimEnd('·');
+    }
+
+    // In GEN a new load may reuse an ID or renumber all ITEMS. Match unique
+    // case/group pairs first. Keep the entire ambiguous subset when necessary.
+    private bool LoadDiff(string path,object[] a,object[] b)
+    {
+        var rows=a.Concat(b).OfType<Json>().ToArray();
+        if (rows.Length!=a.Length+b.Length || rows.Any(r=>LoadKey(r,false)==null)) return false;
+        foreach(var group in rows.GroupBy(r=>LoadKey(r,false)))
+        {
+            var left=a.Cast<Json>().Where(x=>LoadKey(x,false)==group.Key).ToArray();
+            var right=b.Cast<Json>().Where(x=>LoadKey(x,false)==group.Key).ToArray();
+            bool multi=left.Length>1 || right.Length>1;
+            var before=left.GroupBy(x=>LoadKey(x,multi)).ToDictionary(g=>g.Key,g=>g.ToArray());
+            var after=right.GroupBy(x=>LoadKey(x,multi)).ToDictionary(g=>g.Key,g=>g.ToArray());
+            foreach(var key in before.Keys.Union(after.Keys))
+            {
+                Json[] v0,v1;
+                if(!before.TryGetValue(key,out v0))v0=new Json[0];
+                if(!after.TryGetValue(key,out v1))v1=new Json[0];
+                string label=path+"[工况]/"+key.Replace("~","~0").Replace("/","~1");
+                if(v0.Length>1||v1.Length>1)
+                {
+                    var old=v0.Select(ModelData.Encode).OrderBy(x=>x).ToArray();
+                    var now=v1.Select(ModelData.Encode).OrderBy(x=>x).ToArray();
+                    if(old.SequenceEqual(now))continue;
+                    label+="（同类多项，整组对比）";
+                    if(v0.Length>0)Before[label]=v0;
+                    if(v1.Length>0)After[label]=v1;
+                    Fields++;
+                }
+                else if(v0.Length==0){After[label]=v1[0];Fields++;}
+                else if(v1.Length==0){Before[label]=v0[0];Fields++;}
+                else Diff(label,v0[0],v1[0]);
+            }
+        }
+        return true;
+    }
+
     private void Diff(string path, object a, object b)
     {
         if (ModelData.SameScalar(a, b)) return;
@@ -212,6 +282,7 @@ internal sealed class Changes
         var newList = b as object[];
         if (oldList != null && newList != null && path.EndsWith("/ITEMS", StringComparison.Ordinal))
         {
+            if ((path.StartsWith("BMLD/") || path.StartsWith("CNLD/")) && LoadDiff(path,oldList,newList)) return;
             left = IndexItems(oldList);
             right = IndexItems(newList);
             path += "[ID]";
@@ -226,6 +297,12 @@ internal sealed class Changes
                 else Diff(child, left[key], right[key]);
             }
             return;
+        }
+        if (oldList != null && newList != null && path.StartsWith("GRUP/") &&
+            (path.EndsWith("/E_LIST") || path.EndsWith("/N_LIST")))
+        {
+            if (oldList.Select(Convert.ToString).OrderBy(v=>v).SequenceEqual(newList.Select(Convert.ToString).OrderBy(v=>v))) return;
+            Before[path]=oldList; After[path]=newList; Fields++; return;
         }
         if (oldList != null && newList != null && oldList.Length == newList.Length)
         {

@@ -93,6 +93,7 @@ internal sealed class AuditResult
     public string Verdict;
     public string Detail;
     public bool Warning, HasChange;
+    public int Revision;
     public Changes Delta;
 }
 

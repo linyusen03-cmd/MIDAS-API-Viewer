@@ -29,7 +29,14 @@ internal static class Program
 
 internal sealed class ApiCall
 {
-    public readonly DateTime Time = DateTime.Now;
+    public long EventId = EventNumber.Next();
+    public DateTime Time = DateTime.Now;
+    public NativeSignal Native;
+    public int Revision;
+    public int? RequestRevision;
+    public DateTime? Completed;
+    public DateTime ProcessedAt;
+    public double? DisplayMs;
     public string Method;
     public string Path;
     public string RequestContentType;
@@ -169,10 +176,10 @@ internal sealed partial class MonitorWindow : Form
 
     public MonitorWindow()
     {
-        Text = "MIDAS API 请求查看器  ·  AI 复核测试版";
-        watch = new ModelWatch(ReadForWatch, GenWindow.Observe, update => Publish(() => ApplyWatch(update)));
+        Text = "MIDAS API 请求查看器  ·  V2.0";
+        watch = new ModelWatch(ReadForWatch, GenWindow.Observe, DispatchUpdate);
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(1300, 760);
+        ClientSize = new Size(1370, 810);
         MinimumSize = new Size(1020, 540);
         Font = new Font("Microsoft YaHei UI", 9F);
         ForeColor = Ink;
@@ -295,11 +302,12 @@ internal sealed partial class MonitorWindow : Form
 
         Controls.Add(split);
         Controls.Add(referenceDrawer);
+        Controls.Add(HealthBar());
         Controls.Add(WatchBar());
         Controls.Add(header);
 
-        split.SplitterDistance = 580;
-        split.Panel1MinSize = 300;
+        split.SplitterDistance = 630;
+        split.Panel1MinSize = 354;
         split.Panel2MinSize = 300;
 
         UpdateFilterButtons();
@@ -316,7 +324,7 @@ internal sealed partial class MonitorWindow : Form
 
         var buttons = new TableLayoutPanel
         {
-            Dock = DockStyle.Bottom, Height = 29, RowCount = 1, ColumnCount = 7, Margin = new Padding(0)
+            Dock = DockStyle.Bottom, Height = 29, RowCount = 1, ColumnCount = 9, Margin = new Padding(0)
         };
         filterAll.Click += (sender, args) => SetFilter(0);
         filterErrors.Click += (sender, args) => SetFilter(1);
@@ -324,17 +332,19 @@ internal sealed partial class MonitorWindow : Form
         filterChanges.Click += (sender, args) => SetFilter(3);
         filterView.Click += (sender, args) => SetFilter(4);
         filterApi.Click += (sender, args) => SetFilter(5);
+        filterAnalysis.Click += (sender, args) => SetFilter(7);
+        filterDesign.Click += (sender, args) => SetFilter(8);
         filterExternal.Click += (sender, args) => SetFilter(6);
-        foreach (var btn in new[] { filterAll, filterApi, filterExternal, filterView, filterWrites, filterChanges, filterErrors })
+        foreach (var btn in new[] { filterAll, filterApi, filterExternal, filterView, filterAnalysis, filterDesign, filterWrites, filterChanges, filterErrors })
         {
-            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 7));
+            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 9));
             btn.Dock = DockStyle.Fill;
             btn.Margin = new Padding(1, 0, 1, 2);
             buttons.Controls.Add(btn);
         }
         buttons.SizeChanged += (sender, args) =>
         {
-            bool small = buttons.Width < 375;
+            bool small = buttons.Width < 520;
             filterErrors.Text = small ? "错误" : "仅错误";
             filterWrites.Text = small ? "写入" : "仅写入";
             filterChanges.Text = small ? "变化" : "仅变化";
@@ -377,8 +387,9 @@ internal sealed partial class MonitorWindow : Form
         calls.Columns.Add("path", "接口 / 对象");
         calls.Columns.Add("purpose", "作用 / 变化");
         calls.Columns.Add("elapsed", "耗时");
+        calls.Columns["elapsed"].ToolTipText="API 显示请求耗时，原生事件显示有来源时钟的 WinEvent 接收延迟";
         calls.Columns.Add("status", "状态");
-        calls.Columns["time"].Width = 74;
+        calls.Columns["time"].Width = 93;
         calls.Columns["method"].Width = 56;
         calls.Columns["path"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
         calls.Columns["path"].FillWeight = 44;
@@ -386,7 +397,7 @@ internal sealed partial class MonitorWindow : Form
         calls.Columns["purpose"].FillWeight = 56;
         calls.Columns["elapsed"].Width = 64;
         calls.Columns["elapsed"].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
-        calls.Columns["status"].Width = 58;
+        calls.Columns["status"].Width = 64;
         foreach (DataGridViewColumn column in calls.Columns)
             column.SortMode = DataGridViewColumnSortMode.NotSortable;
 
@@ -415,6 +426,10 @@ internal sealed partial class MonitorWindow : Form
             e.CellStyle.Font = new Font(calls.Font, FontStyle.Bold);
             switch ((call.Method ?? "").ToUpperInvariant())
             {
+                case "分析": e.CellStyle.ForeColor = Color.FromArgb(0, 107, 126); break;
+                case "验算": e.CellStyle.ForeColor = Color.FromArgb(150, 67, 10); break;
+                case "操作": e.CellStyle.ForeColor = AccentBlue; break;
+                case "文件": e.CellStyle.ForeColor = Muted; break;
                 case "查看": e.CellStyle.ForeColor = Color.FromArgb(108, 72, 176); break;
                 case "外部": e.CellStyle.ForeColor = AccentGreen; break;
                 case "待定": e.CellStyle.ForeColor = AccentAmber; break;
@@ -566,6 +581,7 @@ internal sealed partial class MonitorWindow : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         closing = true;
+        heartbeat.Dispose();painting.Dispose();
         if (exporting != null) exporting.Cancel();
         watch.Dispose();
         listener.Close();
@@ -704,6 +720,7 @@ internal sealed partial class MonitorWindow : Form
 
         Publish(() =>
         {
+            call.Completed = DateTime.Now;
             call.StatusCode = status;
             call.Status = status.ToString();
             call.Response = captured;
@@ -1027,9 +1044,11 @@ internal sealed partial class MonitorWindow : Form
 
     private void AddCall(ApiCall call)
     {
-        allCalls.Insert(0, call);
+        int pos=0;
+        while(pos<allCalls.Count && allCalls[pos].Time>call.Time) pos++;
+        allCalls.Insert(pos,call);
         if (MatchesFilter(call))
-            InsertVisibleCall(call, 0);
+            InsertVisibleCall(call, pos==0?0:allCalls.Take(pos).Count(MatchesFilter));
     }
 
     private void InsertVisibleCall(ApiCall call, int index)
@@ -1066,11 +1085,11 @@ internal sealed partial class MonitorWindow : Form
         var row = new DataGridViewRow { Tag = call };
         row.CreateCells(
             calls,
-            call.Time.ToString("HH:mm:ss"),
+            call.Time.ToString("HH:mm:ss.fff"),
             call.Method,
             call.Path,
             call.ListPurpose,
-            FormatElapsed(call.ElapsedMilliseconds),
+            call.Native==null? FormatElapsed(call.ElapsedMilliseconds) : call.Native.SourceMs.HasValue ? call.Native.SourceMs.Value.ToString("0")+" ms" : "",
             call.Status);
         return row;
     }
@@ -1091,6 +1110,8 @@ internal sealed partial class MonitorWindow : Form
     {
         if (activeFilter == 1 && call.StatusCode < 400 && !call.WatchIssue)
             return false;
+        if (activeFilter == 7 && call.Method!="分析" && (call.Path??"").IndexOf("/doc/ANAL",StringComparison.OrdinalIgnoreCase)<0) return false;
+        if (activeFilter == 8 && call.Method!="验算" && (call.Path??"").IndexOf("STEELCODECHECK",StringComparison.OrdinalIgnoreCase)<0) return false;
         if (activeFilter == 3 && !call.IsChange) return false;
         if (activeFilter == 4 && !call.IsView) return false;
         if (activeFilter == 5 && call.IsObservation) return false;
@@ -1122,6 +1143,8 @@ internal sealed partial class MonitorWindow : Form
         StyleFilterButton(filterWrites, activeFilter == 2);
         StyleFilterButton(filterChanges, activeFilter == 3);
         StyleFilterButton(filterView, activeFilter == 4);
+        StyleFilterButton(filterAnalysis, activeFilter == 7);
+        StyleFilterButton(filterDesign, activeFilter == 8);
         StyleFilterButton(filterApi, activeFilter == 5);
         StyleFilterButton(filterExternal, activeFilter == 6);
     }
@@ -1206,6 +1229,9 @@ internal sealed partial class MonitorWindow : Form
             }
             sb.AppendLine("## [" + call.Time.ToString("yyyy-MM-dd HH:mm:ss.fff") + "] " + call.Method + " " + call.Path);
             if (call.Model != null) sb.AppendLine("- 模型  " + call.Model);
+            sb.AppendLine("- 事件 "+call.EventId+" · 请求时最近版本 "+
+                (call.RequestRevision.HasValue?"V"+call.RequestRevision.Value:"未绑定")+
+                (call.Delta==null?"":" · 回读关联 V"+call.Revision));
             sb.AppendLine("- 作用: " + call.Purpose);
             if (call.Verdict != null) sb.AppendLine("- 写入核对  " + call.Verdict);
             sb.AppendLine("- 状态: " + call.Status + (call.ElapsedMilliseconds.HasValue ? " (" + call.ElapsedMilliseconds + " ms)" : ""));
@@ -1220,7 +1246,7 @@ internal sealed partial class MonitorWindow : Form
             {
                 sb.AppendLine("### 响应正文");
                 sb.AppendLine("```json");
-                sb.AppendLine(MidasLineNotes.FormatJson(call.Response));
+                sb.AppendLine(MidasLineNotes.FormatJson(shorten ? ShareText(call.Response) : call.Response));
                 sb.AppendLine("```");
             }
             AppendFileSection(sb, "导出文件", call.ExportPreview);
@@ -1290,7 +1316,8 @@ internal sealed partial class MonitorWindow : Form
 
         if (observed)
         {
-            currentRequestText = call.IsChange ? MidasLineNotes.FormatJson(call.Request) : call.IsView ? call.Request :
+            if(call.Native!=null)reqTabBody.Text="事件信息";
+            currentRequestText = call.Native!=null ? NativeInfo(call) : call.IsChange ? MidasLineNotes.FormatJson(call.Request) : call.IsView ? call.Request :
                 call.Path + Environment.NewLine + call.Purpose;
             requestBody.Text = currentRequestText;
             return;

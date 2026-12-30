@@ -116,6 +116,7 @@ internal sealed partial class MonitorWindow
         {
             var call = audit.Call;
             if (!allCalls.Contains(call)) continue;
+            if(audit.Revision>0)call.Revision=audit.Revision;
             call.Verdict = audit.Verdict;
             call.Verification = audit.Detail;
             call.WatchIssue = audit.Warning;
@@ -132,6 +133,7 @@ internal sealed partial class MonitorWindow
                 InsertVisibleCall(call, allCalls.TakeWhile(c => c != call).Count(MatchesFilter));
         }
         foreach (var notice in update.Notices) AddCall(notice);
+        if(update.View!=null && update.Status!=null && update.Status.StartsWith("监控中",StringComparison.Ordinal))RefreshHealth();
     }
 
     internal static void AppendObservation(StringBuilder sb, ApiCall call)
@@ -139,6 +141,13 @@ internal sealed partial class MonitorWindow
         sb.AppendLine("## [" + call.Time.ToString("yyyy-MM-dd HH:mm:ss.fff") + "] " + call.Method +
             " · " + call.Purpose);
         sb.AppendLine();
+        sb.AppendLine("事件 "+call.EventId+" · V"+call.Revision+" · "+(call.Model??"未绑定")+" · "+call.Status);
+        sb.AppendLine();
+        if (call.Native != null)
+        {
+            sb.AppendLine("~~~text").AppendLine(NativeInfo(call)).AppendLine(call.Response).AppendLine("~~~").AppendLine();
+            return;
+        }
         if (call.Context != null && call.Context.Contains("\n"))
             sb.AppendLine("~~~text").AppendLine(call.Context).AppendLine("~~~");
         else sb.AppendLine(call.Context);
@@ -163,12 +172,14 @@ internal sealed partial class MonitorWindow
     {
         if (responseTab != 4) responseTab = 0;
         respTabExport.Visible = respTabTable.Visible = verificationTab.Visible = false;
-        respTabBody.Text = call.IsChange ? "变化后" : call.IsView ? "观测后" : "监控信息";
+        respTabBody.Text = call.Native!=null?"观测详情":call.IsChange ? "变化后" : call.IsView ? "观测后" : "监控信息";
         StyleTabButton(respTabBody, responseTab == 0);
         responseTable.Visible = false;
         responseBody.Visible = responseTab == 0;
         details.Text = call.Method + "  ·  " + call.Purpose + Environment.NewLine +
             (call.IsChange ? call.Context : call.IsView ? call.Model + " · " + call.Context : call.Model);
+        if(call.Native!=null)details.Text=call.Method+"  ·  "+call.Purpose+Environment.NewLine+
+            call.Model+"   V"+call.Revision+"    ·   "+call.Status+"    ·   "+call.Native.Source;
         currentResponseText = call.IsChange ? MidasLineNotes.FormatJson(call.Response) : call.Response;
         responseBody.Text = currentResponseText;
     }

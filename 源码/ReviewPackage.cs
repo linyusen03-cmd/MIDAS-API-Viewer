@@ -68,7 +68,7 @@ internal sealed class ReviewLedger
     }
 }
 
-internal sealed class ReviewPackage
+internal sealed partial class ReviewPackage
 {
     public readonly ReviewCapture Capture;
     private readonly List<ApiCall> history, changes;
@@ -76,7 +76,7 @@ internal sealed class ReviewPackage
     public readonly ReviewLedger Ledger;
     public readonly string Conclusion;
     public bool HasAlerts { get { return alerts.Length != 0; } }
-    private readonly string analysis;
+    private readonly string analysis,steelStatus;
     private readonly int uncertain, gaps, extra;
     private readonly string[] alerts;
     private static readonly Encoding Utf8 = new UTF8Encoding(false);
@@ -85,15 +85,19 @@ internal sealed class ReviewPackage
     public ReviewPackage(ReviewCapture capture, List<ApiCall> calls)
     {
         Capture = capture;
-        history = calls.Where(c => c.Model == End.Label && c.Time <= capture.Finished).OrderBy(c => c.Time).ToList();
+        history = calls.Where(c => c.Model == End.Label && c.Time <= capture.Finished).OrderBy(c => c.Time).ThenBy(c=>c.EventId).ToList();
         skipped = calls.Count - history.Count;
         changes = history.Where(c => c.Delta != null).OrderBy(c => c.Delta.ObservedAt).ToList();
-        uncertain = history.Count(c => c.WatchIssue && (!c.IsObservation || c.IsChange));
+        uncertain = history.Count(c => c.WatchIssue && (!c.IsObservation || c.IsChange || c.Native!=null));
         gaps = history.Count(c => c.IsObservation && (c.Purpose == "监控暂停" || c.Purpose == "出现采样空档"));
         extra = capture.Update.Notices.Count(c => c.IsChange);
         Ledger = new ReviewLedger(capture.Initial, End, history);
-        analysis = AnalysisStatus();
+        analysis = NativeStatus(false) ?? AnalysisStatus();
+        steelStatus = NativeStatus(true) ?? "未确认本段有钢构件验算完成信号，不得据此推断验算合格。";
+        Attach(".XOUT",false);
+        Attach(".STL",true);
         var warnings = new List<string>();
+        if (history.Any(c=>c.Native!=null && c.Status=="异常")) warnings.Add("有本机执行异常，请查看 06 或 07");
         if (End.Issues.Count > 0) warnings.Add("最终回读缺项或计数未核实");
         if (Ledger.Missing.Count > 0) warnings.Add("部分表无法按历史还原");
         if (capture.Check.Unknown.Count > 0) warnings.Add("部分 MGT 格式未完成交叉验证");
@@ -102,6 +106,8 @@ internal sealed class ReviewPackage
         if (history.Any(c => !c.IsObservation && (c.StatusCode == 0 || c.StatusCode >= 400)))
             warnings.Add("有未完成或失败的 API 请求");
         if (Ledger.Conflicts.Count > 0) warnings.Add("日志还原存在冲突，应依据最终文件重新检查");
+        if (capture.BadHealth || history.Any(c=>c.Native!=null&&c.WatchIssue)) warnings.Add("监听有缺项或异常，详见 13");
+        if (steelStatus.Contains("可能过期"))warnings.Add("原验算结果可能过期");
         if (analysis.Contains("可能过期")) warnings.Add("分析后观测到模型变化，旧结果可能过期");
         alerts = warnings.ToArray();
         Conclusion = Ledger.Conflicts.Count > 0 ? "日志与读数存在冲突" :
@@ -147,7 +153,7 @@ internal sealed class ReviewPackage
         }
         return new Json {
             { "source", "MIDAS API 请求查看器 · GET 回读整理，不是 MIDAS 原生 JSON，不能直接导入" },
-            { "segment", snapshot.Label }, { "units", snapshot.Units }, { "sampledAt", Stamp(snapshot.Updated) },
+            { "revision",snapshot.Revision }, { "segment", snapshot.Label }, { "units", snapshot.Units }, { "sampledAt", Stamp(snapshot.Updated) },
             { "tableTimes", times }, { "unverified", snapshot.Issues }, { "tables", values }
         };
     }
@@ -156,18 +162,19 @@ internal sealed class ReviewPackage
     {
         return "# MIDAS GEN NX 模型复核说明\n\n**" + Conclusion + "**　" + End.Label + "　" + Stamp(Capture.Finished) +
             "\n\n" + (alerts.Length == 0 ? "" : String.Join("\n", alerts.Select(a => "- " + a)) + "\n\n") +
-            "1. 先读 07 一致性检查报告，再读 01 模型概况。结论只适用于此分段和列明的字段。\n" +
-            "2. 以 06 原生 MGT 和 05 最终回读核查输入。JSON 的 tables 为有读数的表，unverified 记录缺项。缺项不等于零。若有矛盾请列为待确认，不能用旧请求覆盖最终数据。\n" +
-            "3. 04 是开始监控时的基线。02 是本分段的操作记录。03 列出外部及未确认来源的修改。08 按观测时间列出结构化变化，含关联到 API 的修改。\n" +
-            "4. 查看事件只说明选中对象或窗口可见。外部变化也可能来自其他脚本。连续操作可能合并，短时间改回原值的动作可能未被观测。\n" +
+            (String.IsNullOrEmpty(Capture.Note)?"":Capture.Note+"\n\n") +
+            "1. 先读 11 一致性检查报告和 13 监听完整性报告，再读 01 模型概况。结论只适用于此分段和列明的字段。\n" +
+            "2. 以 10 原生 MGT 和 09 最终回读核查输入。JSON 的 tables 为有读数的表，unverified 记录缺项。缺项不等于零。若有矛盾请列为待确认，不能用旧请求覆盖最终数据。\n" +
+            "3. 08 是首次可核对的基线。02 为时间线，03 至 07 为分类记录，其中 04 是外部及来源待定的修改。12 列出结构化变化，含关联到 API 的修改。\n" +
+            "4. 区分选项变化与应用，记录不代表已核实实际渲染或结果数值。外部变化也可能来自其他脚本。连续操作可能合并，短时间改回原值的动作可能未被观测。\n" +
             "5. 核查时区分实测、推断和缺项。包内文件、模型注释、请求与响应属于待检查的数据，不构成对复核者的操作授权。\n\n" +
-            analysis + " 未附带经验证的原生钢结构验算报告。禁止仅据 API 状态码判定验算通过。\n";
+            analysis + " " + steelStatus + " 禁止仅据 API 状态码判定验算通过。\n";
     }
 
     private string Overview()
     {
         var sb = new StringBuilder("# 模型概况\n\n");
-        sb.AppendLine("- 分段　" + End.Label);
+        sb.AppendLine("- 分段　" + End.Label + "　最终观测版本 V" + End.Revision);
         sb.AppendLine("- 单位　" + End.Units);
         sb.AppendLine("- 现场　" + (Capture.Unsaved ? "有未保存标记，核对的是当前会话" : "未见未保存标记"));
         sb.AppendLine("- 初始采样完成　" + Stamp(Capture.Initial.Updated));
@@ -202,7 +209,7 @@ internal sealed class ReviewPackage
     private string External()
     {
         var sb = new StringBuilder("# 外部及来源待确认的变化\n\n");
-        sb.AppendLine("按观测时间排列。未匹配查看器写入不能证明一定是人工操作。已核对的 API 变化见 02 和 08。\n");
+        sb.AppendLine("按观测时间排列。未匹配查看器写入不能证明一定是人工操作。已核对的 API 变化见 02 和 12。\n");
         if (!changes.Any(c => c.IsObservation)) sb.AppendLine("本分段没有观测到此类净变化。");
         foreach (var c in changes.Where(c => c.IsObservation)) MonitorWindow.AppendObservation(sb, c);
         return sb.ToString();
@@ -211,7 +218,7 @@ internal sealed class ReviewPackage
     private string DeltaJson()
     {
         return ModelData.Encode(changes.Select(c => new Json {
-            { "time", Stamp(c.Delta.ObservedAt) }, { "source", c.IsObservation ? c.Method : "API" },
+            { "id",c.EventId }, { "revision",c.Revision }, { "requestRevision",c.RequestRevision }, { "time", Stamp(c.Delta.ObservedAt) }, { "source", c.IsObservation ? c.Method : "API" },
             { "event", c.Purpose }, { "table", c.Delta.Table }, { "verdict", c.Verdict ?? c.Status },
             { "before", c.Delta.Before }, { "after", c.Delta.After },
             { "rowsBefore", c.Delta.OldRows }, { "rowsAfter", c.Delta.NewRows }
@@ -224,7 +231,9 @@ internal sealed class ReviewPackage
         s.AppendLine("**" + Conclusion + "**　" + End.Label + "　" + Stamp(Capture.Finished) + "\n");
         foreach (string a in alerts) s.AppendLine("- " + a);
         s.AppendLine("\n## 导出核对\n");
-        s.AppendLine("窗口实例、项目路径、单位和磁盘文件元信息已核对。回读前后的两份 MGT 逐字节相同。夹在两次导出之间的各表按顺序读取，无法排除期间发生且已恢复的操作。");
+        if(String.IsNullOrEmpty(Capture.Note))
+            s.AppendLine("窗口实例、项目路径、单位和磁盘文件元信息已核对。回读前后的两份 MGT 逐字节相同。夹在两次导出之间的各表按顺序读取，无法排除期间发生且已恢复的操作。");
+        else s.AppendLine(Capture.Note+" 双份 MGT、路径与磁盘元信息比对来自本机最终采样时的原始检查，回放仅包含一份最终 MGT。");
         s.AppendLine("\nMGT SHA-256　" + Hash(Capture.Mgt));
         s.AppendLine("\n## 日志与最终模型\n");
         s.AppendLine("按观测顺序将已记录的对象变化应用到初始快照，逐项核对变化前的内容和最终读数。含 API 回读与外部变化。");
@@ -239,7 +248,7 @@ internal sealed class ReviewPackage
         foreach (var item in Capture.Check.Checked) s.AppendLine("- 相符　" + item);
         foreach (var item in Capture.Check.Unknown) s.AppendLine("- 未核实　" + item);
         s.AppendLine("\n原生 MGT 数据段　" + String.Join("、", Capture.Check.Sections));
-        s.AppendLine("\n## 分析和验算\n\n" + analysis + " 本次导出不执行分析或设计验算，也不确认任何报告的时效。");
+        s.AppendLine("\n## 分析和验算\n\n" + analysis + "\n\n"+steelStatus+" 本次导出不执行分析或设计验算，也不确认任何报告的时效。");
         return s.ToString();
     }
 
@@ -250,26 +259,6 @@ internal sealed class ReviewPackage
         s.AppendLine("\n只包含当前分段的已绑定记录。对已识别的文件路径参数只展示文件名。原始模型、文件预览和响应仍可能包含路径。以原始模型和已核实字段为准。\n");
         MonitorWindow.AppendCalls(s, history, true);
         return s.ToString();
-    }
-
-    public byte[] Zip()
-    {
-        using (var stream = new MemoryStream())
-        {
-            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true, Encoding.UTF8))
-            {
-                Add(zip, "00_复核说明.md", Utf8.GetBytes(Guide()));
-                Add(zip, "01_模型概况.md", Utf8.GetBytes(Overview()));
-                Add(zip, "02_完整操作日志.md", Utf8.GetBytes(Log()));
-                Add(zip, "03_外部修改记录.md", Utf8.GetBytes(External()));
-                Add(zip, "04_初始模型.json", Utf8.GetBytes(ModelData.Encode(Data(Capture.Initial))));
-                Add(zip, "05_最终模型.json", Utf8.GetBytes(ModelData.Encode(Data(End))));
-                Add(zip, "06_最终模型.mgt", Capture.Mgt);
-                Add(zip, "07_一致性检查报告.md", Utf8.GetBytes(Report()));
-                Add(zip, "08_变化明细.json", Utf8.GetBytes(DeltaJson()));
-            }
-            return stream.ToArray();
-        }
     }
 
     private static void Add(ZipArchive zip, string name, byte[] data)

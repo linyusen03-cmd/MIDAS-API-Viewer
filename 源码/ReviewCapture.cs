@@ -17,7 +17,10 @@ internal sealed class ReviewCapture
     public bool Unsaved;
     public byte[] Mgt;
     public MgtCheck Check;
-    public int Stamp;
+    public int Stamp, ResultVersion;
+    public string Integrity, BoundFile;
+    public string Note = "";
+    public bool BadHealth;
 }
 
 internal sealed partial class ModelWatch
@@ -29,7 +32,7 @@ internal sealed partial class ModelWatch
     {
         lock (gate)
         {
-            if (!enabled || active != 0 || version != stamp || current == null || current.Key != key ||
+            if (!enabled || suspended || active != 0 || version != stamp || current == null || current.Key != key ||
                 window == null || window.Busy)
                 throw new InvalidOperationException("核对期间出现写入、切换模型或编辑窗口，已作废本轮读数。");
         }
@@ -47,7 +50,7 @@ internal sealed partial class ModelWatch
 
     private static void SameInstance(GenWindow window, string path, ModelSnapshot baseline)
     {
-        if (window.Busy || window.Instance + "|" + path.ToUpperInvariant() != baseline.Key)
+        if (window.Busy || window.Instance + "|" + GenWindow.Stem(path).ToUpperInvariant() != baseline.Key)
             throw new InvalidOperationException("模型与当前分段不一致。");
     }
 
@@ -88,6 +91,7 @@ internal sealed partial class ModelWatch
                         if (active == 0 && window != null && !window.Busy && DateTime.UtcNow >= earliest)
                         {
                             capture.Stamp = version;
+                            capture.ResultVersion = resultVersion;
                             capture.Prior = current;
                             capture.Initial = initial;
                             capture.Started = DateTime.Now;
@@ -105,6 +109,7 @@ internal sealed partial class ModelWatch
                 string path = start.CheckProject(await get("db/PJCF", token));
                 SameInstance(start, path, capture.Prior);
                 string stamp = FileStamp(path);
+                capture.BoundFile=path;
                 check();
                 progress("1/3  读取核对前的 MGT…");
                 byte[] before = await export(token);
@@ -135,12 +140,26 @@ internal sealed partial class ModelWatch
                 capture.Check = MgtCheck.Evaluate(after, scan);
                 check();
                 var result = WatchResult.Merge(capture.Prior, scan, segment + 1, writes, missing);
+                var until=DateTime.UtcNow.AddSeconds(4);
+                while(true)
+                {
+                    lock(gate)
+                    {
+                        if(live==null || (live.Pending==0 && live.FilesSettled))break;
+                    }
+                    if(DateTime.UtcNow>until)throw new InvalidOperationException("仍有原生事件或结果文件尚未稳定，请稍后导出。");
+                    await Task.Delay(70,token);
+                }
                 foreach (var notice in result.Notices.Where(n => n.IsChange))
                     notice.Context += " · 导出前回读补记";
                 lock (gate)
                 {
                     check();
+                    if(resultVersion!=capture.ResultVersion)
+                        throw new InvalidOperationException("核对期间出现新的分析或验算事件，请待完成后再导出。");
                     capture.Update = Commit(result, scan, writes);
+                    capture.Integrity=Details();
+                    capture.BadHealth=counters.Dropped>0||counters.Errors>0||counters.Uncertain>0||counters.Timeouts>0;
                     capture.Final = current;
                     capture.Finished = DateTime.Now;
                     complete = true;
@@ -172,6 +191,7 @@ internal sealed partial class ModelWatch
             initial = result.View;
             views = new ViewHistory();
         }
+        Revise(result,scan);
         current = result.View;
         priority.Clear();
         foreach (string name in scan.Tables.Keys) gaps.Remove(name);
@@ -182,6 +202,7 @@ internal sealed partial class ModelWatch
         pending.Clear();
         if (offline) result.Notices.Insert(0, WatchResult.Notice(Label, "已恢复读取", "空档期间只能核对净变化", false));
         offline = false;
+        pathMissing=false;
         if (scan.Full) nextFull = DateTime.UtcNow.AddSeconds(30);
         else if (result.UnitsChanged || initial == current) full = true;
         lastStatus = "监控中   ·   " + current.Summary;

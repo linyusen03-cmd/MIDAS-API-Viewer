@@ -10,6 +10,7 @@ internal sealed class ModelSnapshot
     public readonly Dictionary<string, TableFrame> Tables = new Dictionary<string, TableFrame>();
     public readonly Dictionary<string, string> Issues = new Dictionary<string, string>();
     public string Key, Label, Units;
+    public int Revision;
     public DateTime Updated, LastRound;
 
     public string Summary

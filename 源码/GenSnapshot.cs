@@ -13,6 +13,8 @@ using Json = System.Collections.Generic.Dictionary<string, object>;
 // never evidence that a row changed.
 internal sealed partial class GenWindow
 {
+    public IntPtr Handle;
+    public int Pid;
     public string Instance;
     public string File;
     public bool Busy;
@@ -51,15 +53,17 @@ internal sealed partial class GenWindow
             int begin = title.IndexOf(" - [", StringComparison.Ordinal);
             if (title.StartsWith("MIDAS GEN NX ", StringComparison.OrdinalIgnoreCase) && begin > 0)
             {
+                string model = ReadPath(title);
+                if (model == null) return true;
                 int end = title.IndexOf("] - [", begin + 4, StringComparison.Ordinal);
-                if (end < 0) return true;
-                string model = title.Substring(begin + 4, end - begin - 4);
                 target.Dirty = model.EndsWith("*", StringComparison.Ordinal);
                 target.File = model.TrimEnd('*', ' ');
-                target.Instance = pid + "/" + h + "/" + target.File.ToUpperInvariant();
+                target.Instance = pid + "/" + h + "/" + Stem(target.File).ToUpperInvariant();
+                target.Handle = h;
+                target.Pid = pid;
                 target.Busy = !IsWindowEnabled(h);
                 main = h;
-                target.Page = Topic(title.Substring(end + 5).TrimEnd(']'));
+                target.Page = end < 0 ? "" : Topic(title.Substring(end + 5).TrimEnd(']'));
             }
             else if (Topic(title) != "") target.Dialog = title;
             return true;
@@ -72,6 +76,7 @@ internal sealed partial class GenWindow
 
     public static string[] Priority(string title)
     {
+        if (title.Contains("结构组") || title.Contains("结构群")) return new[] { "GRUP" };
         if (title.Contains("组合")) return new[] { "LCOM-GEN", "LCOM-STEEL" };
         if (title.Contains("荷载")) return new[] { "STLD", "BMLD", "CNLD", "BODF" };
         if (title.Contains("支承") || title.Contains("支座") || title.Contains("约束") || title.Contains("释放"))
@@ -96,7 +101,25 @@ internal sealed partial class GenWindow
         return path;
     }
 
-    private static string Stem(string path)
+    internal static string ReadPath(string caption)
+    {
+        int i=caption.IndexOf(" - [",StringComparison.Ordinal);
+        if(i<0)return null;
+        int j=caption.IndexOf("] - [",i+4,StringComparison.Ordinal);
+        if(j<0 && caption.EndsWith("]",StringComparison.Ordinal))j=caption.Length-1;
+        if(j<=i+4)return null;
+        string value=caption.Substring(i+4,j-i-4);
+        return value.Length>=3 && value[1]==':' && (value[2]=='\\'||value[2]=='/') ||
+            value.StartsWith(@"\\",StringComparison.Ordinal) ? value : null;
+    }
+
+    internal static bool Matches(string caption,string file)
+    {
+        var value=ReadPath(caption);
+        return value!=null && String.Equals(Stem(value.TrimEnd('*',' ')),Stem(file),StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string Stem(string path)
     {
         return path.EndsWith(".mgbx", StringComparison.OrdinalIgnoreCase) ||
             path.EndsWith(".mgb", StringComparison.OrdinalIgnoreCase) ? Path.ChangeExtension(path, null) : path;
@@ -117,8 +140,8 @@ internal sealed class ModelScan
     {
         var result = new ModelScan { Full = full };
         string path = window.CheckProject(await get("db/PJCF", token));
-        result.Key = window.Instance + "|" + path.ToUpperInvariant();
-        result.Name = Path.GetFileName(path);
+        result.Key = window.Instance + "|" + GenWindow.Stem(path).ToUpperInvariant();
+        result.Name = Path.GetFileName(GenWindow.Stem(path));
         string issue;
         Json unit = ModelData.Table("UNIT", await get("db/UNIT", token), new Dictionary<string, int>(), out issue);
         if (unit == null) throw new InvalidOperationException("无法核对单位");

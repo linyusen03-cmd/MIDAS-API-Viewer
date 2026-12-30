@@ -136,11 +136,11 @@ internal static class ReviewChecks
                 Check(new ReviewPackage(actual, calls).Report().Contains("未确认成功"), "HTTP 200 with analysis error");
                 using (var zip = new ZipArchive(new MemoryStream(result.Zip()), ZipArchiveMode.Read))
                 {
-                    Check(zip.Entries.Count == 9, "nine files");
-                    Check(!Read(zip, "02_完整操作日志.md").Contains("PRIVATE OTHER MODEL"), "other segment excluded");
-                    Check(Read(zip, "03_外部修改记录.md").Contains("NODE/1/X"), "external change is visible");
-                    Check(Read(zip, "04_初始模型.json").Contains("\"X\":0") && Read(zip, "05_最终模型.json").Contains("\"X\":1"), "baseline and final JSON");
-                    Check(Read(zip, "08_变化明细.json").Contains("rowsBefore"), "machine-readable rows");
+                    Check(zip.Entries.Count == 14, "fourteen core files");
+                    Check(!Read(zip, "02_完整操作时间线.md").Contains("PRIVATE OTHER MODEL"), "other segment excluded");
+                    Check(Read(zip, "04_人工修改记录.md").Contains("NODE/1/X"), "external change is visible");
+                    Check(Read(zip, "08_初始模型.json").Contains("\"X\":0") && Read(zip, "09_最终模型.json").Contains("\"X\":1"), "baseline and final JSON");
+                    Check(Read(zip, "12_变化明细.json").Contains("rowsBefore"), "machine-readable rows");
                 }
                 var w = new ApiCall { Method = "PUT", Path = "/gen/db/NODE", Request = "{\"Assign\":{\"1\":{\"X\":2}}}" };
                 var write = service.BeforeRequest(w, "/GEN/DB/NODE");
