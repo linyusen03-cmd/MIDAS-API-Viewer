@@ -167,9 +167,14 @@ internal static class WatchChecks
                 "discard interrupted scan, read back write once");
             window = new GenWindow { Instance = "pid1", File = @"C:\test\frame", Busy = true, Dialog = "编辑节点" };
             Verify(suspended.WaitOne(3000), "suspend during modal edit");
+            var lastRound=received.View.LastRound;
+            service.Sync();
             changed = Sample(3);
             window = new GenWindow { Instance = "pid1", File = @"C:\test\frame", Dirty = true };
-            Verify(committed.WaitOne(5000) && received.Notices.Single().Method == "外部", "edit dialog close triggers scoped read");
+            Verify(committed.WaitOne(5000) && received.Notices.Single().Method == "外部" &&
+                received.View.LastRound==lastRound, "edit dialog close takes priority over a queued full round");
+            Verify(committed.WaitOne(3500) && received.View.LastRound>lastRound && received.Notices.Count==0,
+                "full round resumes without a duplicate change");
             service.Enable(false);
             changed = Sample(4);
             service.Enable(true);

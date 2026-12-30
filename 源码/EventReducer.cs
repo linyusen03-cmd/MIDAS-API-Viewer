@@ -48,7 +48,7 @@ internal static class MonitorText
     }
     public static bool IsCommand(string text)
     {
-        return Regex.IsMatch(text, @"确认|确定|适用|应用|取消|验算|分析|设计|撤销|撤消|重做|生成|编辑|更新|修改|删除|添加|关闭|导入|保存|计算|内力|截面|荷载|位移|反力|应力|强度|稳定|剪切|弯矩|组合|数值|变形|镜像|长细比|刚度|^([MF][xyzwtb]|OK|Apply|Cancel)$",RegexOptions.IgnoreCase);
+        return Regex.IsMatch(text, @"确认|确定|适用|应用|取消|验算|分析|设计|撤销|撤消|重做|生成|编辑|更新|修改|删除|添加|新增|关闭|导入|保存|计算|内力|截面|荷载|位移|反力|应力|强度|稳定|剪切|弯矩|组合|数值|变形|镜像|长细比|刚度|^([MF][xyzwtb]|OK|Apply|Cancel)$",RegexOptions.IgnoreCase);
     }
 }
 
@@ -96,6 +96,8 @@ internal sealed class EventReducer
     public void Accept(NativeSignal s)
     {
         var text = s.Text;
+        if (s.Kind=="command" || s.Kind=="dialog" || s.Kind=="hide" || s.Kind=="apply" || s.Kind=="mode")
+            lastChoice="";
         switch(s.Kind)
         {
             case "apply":

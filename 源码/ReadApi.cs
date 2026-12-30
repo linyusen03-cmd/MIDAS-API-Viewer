@@ -88,6 +88,11 @@ internal sealed partial class MonitorWindow
             {"kind",n==null?null:n.Kind},{"key",IsKeyEvent(c)},{"issue",c.WatchIssue||c.StatusCode>=400},
             {"changed",c.IsChange},{"evidenceOnly",c.EvidenceOnly},{"table",d==null?null:d.Table},{"fields",d==null?0:d.Fields}
         };
+        if(c.EditTargets!=null)
+        {
+            x["editTargets"]=c.EditTargets;
+            x["editChecked"]=c.EditChecked;
+        }
         if(!detail)return x;
         x["completed"]=c.Completed.HasValue?c.Completed.Value.ToString("o"):null;
         x["elapsedMs"]=c.ElapsedMilliseconds;
@@ -140,7 +145,7 @@ internal sealed partial class MonitorWindow
         var envelope=new Json{{"session",readSession},{"head",changeSequence},{"count",allCalls.Count}};
         if(route=="status" || route=="coverage")
         {
-            envelope["viewer"]="2.1.0";envelope["monitoring"]=watch.Enabled;
+            envelope["viewer"]="2.1.1";envelope["monitoring"]=watch.Enabled;
             envelope["model"]=snapshot==null?null:CleanField(snapshot.Label);
             envelope["revision"]=snapshot==null?(int?)null:snapshot.Revision;
             envelope["units"]=snapshot==null?null:snapshot.Units;

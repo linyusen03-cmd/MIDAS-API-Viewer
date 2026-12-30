@@ -212,7 +212,7 @@ internal static class Attribution
                 Method = ambiguous ? "待定" : "外部", Path = name + " / " + String.Join("、", group.Keys.Take(6)) +
                     (group.Keys.Count > 6 ? " …" : ""),
                 Purpose = group.Summary(name) + group.Related(name, elements),
-                Context = period + " · " + reason, Model = model, Status = ambiguous ? "待确认" : "已观测",
+                Context = period + " · " + reason, Model = model, Status = ambiguous ? "来源待核" : "已观测",
                 Request = ModelData.Encode(group.Before), Response = ModelData.Encode(group.After),
                 IsObservation = true, IsChange = true, WatchIssue = ambiguous, Delta = group
             });

@@ -34,6 +34,8 @@ internal sealed class ApiCall
     public long Sequence;
     public string Binding;
     public bool EvidenceOnly;
+    public string[] EditTargets;
+    public bool EditChecked;
     public DateTime Time = DateTime.Now;
     public NativeSignal Native;
     public int Revision;
@@ -183,7 +185,7 @@ internal sealed partial class MonitorWindow : Form
 
     public MonitorWindow()
     {
-        Text = "MIDAS API 请求查看器  ·  V2.1.0";
+        Text = "MIDAS API 请求查看器  ·  V2.1.1";
         watch = new ModelWatch(ReadForWatch, GenWindow.Observe, DispatchUpdate, ReviewMgt);
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(1370, 810);
@@ -1171,6 +1173,7 @@ internal sealed partial class MonitorWindow : Form
             case "file":
                 return call.Path == ".MGBX" || call.Path == ".MGB" || call.Status == "待确认";
             case "command":
+                if (call.EditTargets != null) return !call.EditChecked;
                 return Regex.IsMatch(call.Native.Text, @"^(撤销|撤消|重做|保存|另存为|导入)$");
             default:
                 // A pre-baseline choice can have WatchIssue set without being an error.
@@ -1274,6 +1277,7 @@ internal sealed partial class MonitorWindow : Form
         snapshot = null;
         coverage.Enabled = false;
         allCalls.Clear();
+        pendingEdits.Clear();
         readSession=Guid.NewGuid().ToString("N");changeSequence=0;
         insertingCall = true;
         try

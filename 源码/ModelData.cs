@@ -333,24 +333,67 @@ internal sealed class Changes
         Fields++;
     }
 
+    // Show a short verified value pair without flattening entire rows or exposing
+    // arbitrary text fields. Keep the original paths and values in the diff.
+    private string Pair(string path)
+    {
+        object a,b;
+        if(!Before.TryGetValue(path,out a) || !After.TryGetValue(path,out b) ||
+           a is Json || b is Json || a is object[] || b is object[]) return "";
+        string left=MonitorText.Safe(Convert.ToString(a,CultureInfo.InvariantCulture));
+        string right=MonitorText.Safe(Convert.ToString(b,CultureInfo.InvariantCulture));
+        return left=="" || right=="" || left.Length>32 || right.Length>32 || left==right ? "" : left+" → "+right;
+    }
+
+    private string Preview(string table)
+    {
+        if (Edited==0) return "";
+        if (table=="MATL" && Keys.Count==1)
+        {
+            string prefix="MATL/"+Keys.First()+"/";
+            string grade=Pair(prefix+"PARAM[0]/DB");
+            if (grade!="") return grade==Pair(prefix+"NAME") ? grade+"（名称、牌号）" : "牌号 "+grade;
+        }
+        foreach (var path in Before.Keys.Take(16))
+        {
+            string field=path.Substring(path.LastIndexOf('/')+1);
+            string label;
+            if (table=="MATL" && (field=="NAME" || field=="DB")) label=field=="NAME"?"名称":"牌号";
+            else if (table=="SECT" && field=="SECT_NAME") label="名称";
+            else if (table=="ELEM" && (field=="MATL" || field=="SECT")) label=field=="MATL"?"材料号":"截面号";
+            else if (table=="DSTL" && field=="DGNCODE") label="规范";
+            else if ((table=="PRES" || table=="BMLD" || table=="CNLD") &&
+                Regex.IsMatch(field,@"^(?:DIRECTION|FORCES|FORCE|P|D|LOAD)(?:\[\d+\])?$"))
+                label=field=="DIRECTION"?"方向":field;
+            else continue;
+            string pair=Pair(path);
+            if(pair!="")return (Keys.Count==1?"":"例 "+path.Split('/')[1]+" 号 ")+label+" "+pair;
+        }
+        return "";
+    }
+
     public string Summary(string table)
     {
         string text = CoveragePlan.Title(table) + " · ";
         if(table==CoveragePlan.Steel)
         {
-            var fields=Before.Keys.Union(After.Keys).Select(k=>k.Split('/').Last()).Distinct()
-                .Select(k=>k=="NetGrossAreaRatio"?"净毛比":k=="SafeLevel"?"结构安全等级原码":k);
+            var fields=Before.Keys.Union(After.Keys).Select(path=>{
+                string key=path.Split('/').Last();
+                string label=key=="NetGrossAreaRatio"?"净毛比":key=="SafeLevel"?"结构安全等级原码":key=="DGNCODE"?"规范":key;
+                string pair=label==key?"":Pair(path);
+                return pair==""?label:label+" "+pair;
+            }).Distinct();
             return text+String.Join("、",fields.Take(8));
         }
         if(table==CoveragePlan.Raw||table==CoveragePlan.Counts)
             return text+String.Join("、",Keys.Take(8))+(Keys.Count>8?" 等 "+Keys.Count+" 项":"");
         if(table=="PRES")text+="涉及 "+Keys.Count+" 个单元 · ";
+        string hint=Preview(table);
+        if(hint!="")hint=" · "+hint;
         if (Actions.Count == 1)
-        {
-            return text + Actions[0] + " 号" + (Edited == 1 ? "，" + Fields + " 个字段" : "");
-        }
+            return text + Actions[0] + " 号" + hint + (Edited == 1 ? "，" + Fields + " 个字段" : "");
         return text + String.Join("，", new[] { "新增 " + Added, "修改 " + Edited, "删除 " + Removed }
-            .Where(n => !n.EndsWith(" 0", StringComparison.Ordinal)));
+            .Where(n => !n.EndsWith(" 0", StringComparison.Ordinal))) + hint;
     }
 
     public string Related(string table, Json elements)

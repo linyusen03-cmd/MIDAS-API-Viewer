@@ -25,7 +25,7 @@ internal static class GenControls
     }
     public static bool Option(string s)
     {
-        return Regex.IsMatch(s ?? "",@"^(?:[A-Za-z]{1,7}\s*[:：]|[A-Za-z]{1,5}\s*\d+[xX×]|Q\d{3}|sLCB\d)|组合|荷载|力矩|位移|应力|验算|内力|反力|钢构件|梁单元|边界|支承|材料|截面|节点|约束|分析|设计|特性|释放|等值线|数值|轴力|弯矩|剪力|变形|^[FM][xyzbtw]$");
+        return ModelEditTracker.ValueTopic(s)!="" || Regex.IsMatch(s ?? "",@"^(?:[A-Za-z]{1,7}\s*[:：]|[A-Za-z]{1,5}\s*\d+[xX×]|Q\d{3}|sLCB\d)|组合|荷载|力矩|位移|应力|验算|内力|反力|钢构件|梁单元|边界|支承|支座|材料|截面|节点|约束|分析|设计|规范|净毛比|安全等级|特性|释放|等值线|数值|轴力|弯矩|剪力|变形|^[FM][xyzbtw]$");
     }
 }
 

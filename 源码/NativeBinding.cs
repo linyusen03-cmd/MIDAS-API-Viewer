@@ -9,6 +9,7 @@ using Json = System.Collections.Generic.Dictionary<string,object>;
 internal sealed partial class ModelWatch
 {
     private NativeSession live;
+    private ModelEditTracker edits=new ModelEditTracker();
     private NativeMetrics counters=new NativeMetrics();
     private bool suspended;
     private DateTime lostAt;
@@ -31,6 +32,7 @@ internal sealed partial class ModelWatch
 
     private void CloseNative()
     {
+        edits=new ModelEditTracker();
         var prior=live;
         live=null;
         if(prior!=null)prior.Dispose();
@@ -118,14 +120,21 @@ internal sealed partial class ModelWatch
                 if(c.Native.Text==".GAX1"||c.Native.Text==".XOUT"||c.Native.Text==".GEIGX")staleAnalysis=staleDesign=true;
                 if(c.Native.Text==".GDX1"||c.Native.Text==".STL")staleDesign=true;
             }
-            if(c.Native.Kind=="command" && Regex.IsMatch(c.Native.Text,"确认|确定|应用|适用|重做|撤销|撤消|更新|修改|删除|添加"))
+            if (!suspended) edits.Observe(c,window.Dialog);
+            if(c.Native.Kind=="command" && (c.EditTargets!=null || Regex.IsMatch(c.Native.Text,"确认|确定|应用|适用|重做|撤销|撤消|更新|修改|删除|添加")))
             {
-                var hints=GenWindow.Priority((c.Native.Context??"")+" "+window.Dialog);
+                var hints=c.EditTargets??GenWindow.Priority((c.Native.Context??"")+" "+window.Dialog);
                 if(hints.Length>0 || Regex.IsMatch(c.Native.Text,"重做|撤销|撤消|确认|确定|更新|删除|添加"))
                 {
                     if(hints.Length>0)priority.UnionWith(hints);
                     else if(Regex.IsMatch(c.Native.Text,"重做|撤销|撤消"))full=true;
-                    else if(supplement!=null)priority.Add("DSTL");
+                    else if(supplement!=null)
+                    {
+                        // An unlabeled OK may be a design option dialog. Check the MGT
+                        // and code first, then cover inputs that have no window hint.
+                        priority.Add("DSTL");
+                        nextFull=DateTime.MinValue;
+                    }
                     if(current!=null && !reviewing)version++;
                     earliest=DateTime.UtcNow.AddMilliseconds(300);
                 }

@@ -78,15 +78,33 @@ internal sealed partial class GenWindow
     {
         if (title.Contains("结构组") || title.Contains("结构群")) return new[] { "GRUP" };
         if (title.Contains("组合")) return new[] { "LCOM-GEN", "LCOM-STEEL" };
-        if (title.Contains("设计规范") || title.Contains("设计参数") || title.Contains("验算")) return new[] { "DSTL", "LENG", "MEMB" };
+        if (title.Contains("规范") || title.Contains("安全等级") || title.Contains("净毛比")) return new[] { "DSTL" };
+        if (title.Contains("设计参数") || title.Contains("验算")) return new[] { "DSTL", "LENG", "MEMB" };
         if (title.Contains("压力荷载")) return new[] { "PRES", "STLD" };
-        if (title.Contains("荷载")) return new[] { "STLD", "BMLD", "CNLD", "BODF", "PRES" };
+        if (title.Contains("荷载") || title.Contains("自重") || title.Contains("工况"))
+        {
+            var load=CoveragePlan.Hints.Where(p=>p.Value.Length>=3 && title.Contains(p.Value) && CoveragePlan.IsDb(p.Key))
+                .OrderByDescending(p=>p.Value.Length).FirstOrDefault();
+            if (load.Key!=null && (load.Value.Contains("荷载") || load.Value.Contains("工况")))
+                return new[] { load.Key, "STLD" }.Distinct().ToArray();
+            return new[] { "STLD", "BMLD", "CNLD", "BODF", "PRES" };
+        }
+        if (title.Contains("弹性支承") || title.Contains("弹性支座")) return new[] { "NSPR", "GSPR" };
         if (title.Contains("支承") || title.Contains("支座") || title.Contains("约束") || title.Contains("释放"))
             return new[] { "CONS", "FRLS" };
         if (title.Contains("板厚")||title.Contains("厚度"))return new[]{"THIK","ELEM"};
         if (title.Contains("反应谱"))return new[]{"SPFC","SPLC","EIGV"};
         if (title.Contains("质量"))return new[]{"LTOM","NMAS"};
-        if (title.Contains("截面") || title.Contains("材料")) return new[] { "SECT", "MATL", "ELEM" };
+        if (title.Contains("截面") && title.Contains("材料")) return new[] { "SECT", "MATL", "ELEM" };
+        if (title.Contains("材料")) return new[] { "MATL", "ELEM" };
+        if (title.Contains("截面")) return new[] { "SECT", "ELEM" };
+        if (title.Contains("分析控制")) return new[] { "ACTL" };
+        if (title.Contains("结构类型") || title.Contains("结构设置")) return new[] { "STYP" };
+        if (title.Contains("弹性连接")) return new[] { "ELNK" };
+        if (title.Contains("构件定义")) return new[] { "MEMB" };
+        if (title.Contains("计算长度") || title.Contains("无支撑长度")) return new[] { "LENG", "KFAC" };
+        if (title.Contains("单位")) return new[] { "UNIT" };
+        if (title.Contains("刚性连接")) return new[] { "RIGD" };
         if (title.Contains("节点")) return new[] { "NODE", "ELEM" };
         if (title.Contains("单元")) return new[] { "ELEM", "NODE" };
         return new string[0];

@@ -74,6 +74,8 @@ internal static class ExtendedChecks
             ModelData.Encode(raw.After).Contains("after"),"unknown and repeated MGT sections preserved");
         var pres=changes.Single(x=>x.Table=="PRES");
         Check(pres.Fields==2 && pres.After.Keys.All(k=>k.Contains("L")&&k.EndsWith("FORCES[0]")),"pressure case and force updates");
+        Check(steel.Summary(steel.Table).Contains("净毛比 0.95 → 0.85") && steel.Summary(steel.Table).Contains("结构安全等级原码 1 → 2")
+            && pres.Summary("PRES").Contains("→ -3"),"verified design and load summaries");
         var review=new ReviewLedger(first.View,next.View,next.Notices);
         Check(review.Conflicts.Count==0&&review.Matched.Contains("PRES")&&review.Matched.Contains(CoveragePlan.Raw),"replay supplementary changes");
         string reason;
@@ -126,13 +128,64 @@ internal static class ExtendedChecks
     [STAThread]public static int Main()
     {
         Console.OutputEncoding=new UTF8Encoding(false);
-        try{Coverage();Segments();using(var app=new MonitorWindow())app.ReaderChecks();Console.WriteLine(n+" extended checks passed");return 0;}
+        try{Coverage();Segments();using(var app=new MonitorWindow())app.EditChecks();using(var app=new MonitorWindow())app.ReaderChecks();Console.WriteLine(n+" extended checks passed");return 0;}
         catch(Exception e){Console.WriteLine("FAIL "+e);return 1;}
     }
 }
 
 internal sealed partial class MonitorWindow
 {
+    internal void EditChecks()
+    {
+        var h=Handle;
+        var tracker=new ModelEditTracker();
+        var reducer=new EventReducer(new NativeMetrics(), c=>{
+            c.Model="#1 demo";
+            tracker.Observe(c,"");
+            delivered.Enqueue(new WatchUpdate{Session=watch.Session,Notices=new List<ApiCall>{c}});
+        });
+        Action<string,string> emit=(kind,text)=>reducer.Accept(new NativeSignal("fixture",kind,text));
+        var before=new ModelSnapshot{Key="same",Label="#1 demo"};
+        before.Tables["MATL"]=new TableFrame(ExtendedChecks.Parse("{'1':{'NAME':'Q235','PARAM':[{'DB':'Q235'}]}}"),DateTime.Now);
+        snapshot=before;
+        for(int i=0;i<40;i++)emit("choice","B "+(20+i)+"x2");
+        emit("command","取消");emit("command","确认");FlushNative();
+        ExtendedChecks.Check(calls.RowCount==0 && allCalls.Count==42,"scroll, cancel and unrelated OK remain in the full history");
+        emit("choice","Q355");emit("command","确认");FlushNative();
+        var hint=SelectedCall;
+        ExtendedChecks.Check(calls.RowCount==1 && hint.Path=="材料" && hint.Purpose.Contains("Q355") &&
+            hint.Status=="待回读" && hint.EditTargets.Contains("MATL") && !hint.IsChange &&
+            (bool)ReadItem(hint,false)["key"],"material submission visible on home before API recovery");
+        long cursor=hint.Sequence;
+        ApplyWatch(new WatchUpdate{Session=watch.Session,View=before,Status="HTTP 502"});
+        SetFilter(3);
+        ExtendedChecks.Check(calls.RowCount==0 && hint.Sequence==cursor,"sampling failure never turns a UI hint into a change");
+        SetFilter(KeyFilter);
+        var after=new ModelSnapshot{Key=before.Key,Label=before.Label};
+        after.Tables["MATL"]=new TableFrame(ExtendedChecks.Parse("{'1':{'NAME':'Q355','PARAM':[{'DB':'Q355'}]}}"),DateTime.Now);
+        after.Updated=DateTime.Now;
+        var update=new WatchUpdate{Session=watch.Session,View=after,Status="fixture"};
+        Attribution.Compare("MATL",before.Tables["MATL"],after.Tables["MATL"],null,before.Label,"KN / M",
+            "采样中断",new List<WriteIntent>(),update.Notices,update.Audits);
+        ApplyWatch(update);
+        ExtendedChecks.Check(calls.RowCount==1 && SelectedCall.IsChange && SelectedCall.WatchIssue &&
+            SelectedCall.Purpose.Contains("Q235 → Q355") && SelectedCall.Delta.Fields==2 &&
+            hint.Sequence>cursor && !(bool)ReadItem(hint,false)["key"] && !hint.IsChange,
+            "gap recovery replaces home hint with the verified pair, leaving attribution open");
+        SetFilter(0);
+        ExtendedChecks.Check(allCalls.Count==45 && calls.RowCount==45 && hint.Native.Text=="确认" && hint.Status=="已回读",
+            "original choices, click and diff remain in all");
+        SetFilter(KeyFilter);
+        emit("choice","B 25x1.5");emit("choice","B 20x2");emit("command","确认");
+        emit("dialog","设计规范选项");emit("command","确定");emit("hide","");
+        emit("tab","压力荷载");emit("command","应用");emit("tab","梁单元内力");emit("command","确定");FlushNative();
+        var edits=allCalls.Where(c=>c.EditTargets!=null && MatchesFilter(c)).ToList();
+        ExtendedChecks.Check(edits.Count==3 && edits.Any(c=>c.EditTargets.Contains("SECT") && c.Purpose.Contains("20x2"))
+            && edits.Any(c=>c.EditTargets.Contains("DSTL")) && edits.Any(c=>c.EditTargets.Contains("PRES")),
+            "last confirmed section, design and pressure visible, result OK excluded");
+        watch.Dispose();heartbeat.Stop();painting.Stop();
+    }
+
     internal void ReaderChecks()
     {
         var h=Handle;

@@ -10,16 +10,16 @@ $arguments = @('/nologo','/platform:anycpu','/optimize+','/codepage:65001',
     '/reference:System.IO.Compression.dll','/reference:Accessibility.dll',
     "/reference:$wpf\UIAutomationClient.dll","/reference:$wpf\UIAutomationTypes.dll","/reference:$wpf\WindowsBase.dll")
 $files = (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '源码') -File -Filter '*.cs').FullName
-$target = Join-Path $PSScriptRoot 'artifacts\V2.1.0'
+$target = Join-Path $PSScriptRoot 'artifacts\V2.1.1'
 [void][IO.Directory]::CreateDirectory($target)
-$binary = Join-Path $target 'MIDAS API 请求查看器 V2.1.0.exe'
+$binary = Join-Path $target 'MIDAS API 请求查看器 V2.1.1.exe'
 & $compiler @arguments /target:winexe "/out:$binary" $files
 if ($LASTEXITCODE -ne 0) { throw '查看器编译失败' }
 Get-Item -LiteralPath $binary | Select-Object FullName,Length
 Get-FileHash -LiteralPath $binary -Algorithm SHA256 | Select-Object -ExpandProperty Hash
 
 if ($Test -or $Stress) {
-    $testout = Join-Path $PSScriptRoot 'artifacts\checks-2.1.0'
+    $testout = Join-Path $PSScriptRoot 'artifacts\checks-2.1.1'
     [void][IO.Directory]::CreateDirectory($testout)
     $tests = @('WatchChecks','ReviewChecks','NativeChecks','ExtendedChecks','RelayChecks','WindowsChecks')
     if ($Stress) { $tests += 'ScaleTest' }

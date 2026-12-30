@@ -268,7 +268,10 @@ internal sealed partial class ModelWatch : IDisposable
                                 version++;
                                 if (closingDialog) priority.UnionWith(GenWindow.Priority(window.Dialog));
                                 else if (active == 0 && pending.Count == 0)
-                                    priority.UnionWith(new[] { "NODE", "ELEM" });
+                                {
+                                    if (priority.Count == 0) full = true;
+                                    else nextFull = DateTime.MinValue;
+                                }
                                 earliest = DateTime.UtcNow.AddMilliseconds(700);
                             }
                         }
@@ -301,6 +304,7 @@ internal sealed partial class ModelWatch : IDisposable
                             {
                                 if(!suspended)
                                 {
+                                    edits=new ModelEditTracker();
                                     suspended=true;lostAt=DateTime.UtcNow;version++;
                                     Send("暂挂身份核对，保留原分段",true);
                                 }
@@ -345,6 +349,13 @@ internal sealed partial class ModelWatch : IDisposable
             lock (gate)
             {
                 if (!Valid(version) || DateTime.UtcNow < earliest) continue;
+                // A long background round or a reconnect must not delay a known edit.
+                // Keep the full round due immediately after the focused read.
+                if (current!=null && priority.Count>0 && full && !sweep && pending.Count==0)
+                {
+                    full=false;
+                    nextFull=DateTime.MinValue;
+                }
                 all = current == null || full || (priority.Count == 0 && (sweep || DateTime.UtcNow >= nextFull));
                 if (!all && priority.Count == 0) continue;
                 names = (all ? priority.Concat(ModelData.Names.Keys) : priority).Distinct().ToArray();

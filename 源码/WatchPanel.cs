@@ -82,7 +82,7 @@ internal sealed partial class MonitorWindow
                 if (status == 404 && body.IndexOf("client does not exist", StringComparison.OrdinalIgnoreCase) >= 0)
                     throw new InvalidOperationException("GEN NX 未连接");
                 if (status == 401 || status == 403 || status == 429 || status >= 500)
-                    throw new InvalidOperationException("采样请求失败 HTTP " + status);
+                    throw new InvalidOperationException("采样请求失败 HTTP " + status + " · " + path);
                 return reply.IsSuccessStatusCode ? ReadJsonObject(body) : null;
             }
         }
@@ -91,6 +91,7 @@ internal sealed partial class MonitorWindow
     private void ApplyWatch(WatchUpdate update)
     {
         if (update.Session != watch.Session) return;
+        CheckEdits(update);
         snapshot = update.View;
         coverage.Enabled = snapshot != null;
         if (exporting == null)

@@ -76,6 +76,7 @@ internal sealed partial class MonitorWindow
                 while(index<allCalls.Count && allCalls[index].Time>c.Time)index++;
                 c.Sequence=++changeSequence;
                 allCalls.Insert(index,c);
+                if (c.EditTargets!=null) pendingEdits.Add(c);
                 c.DisplayMs=EventNumber.Elapsed(c.Native.Entered);
                 if(!MatchesFilter(c))continue;
                 calls.Rows.Insert(index==0?0:allCalls.Take(index).Count(MatchesFilter), CreateGridRow(c));
